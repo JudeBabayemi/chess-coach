@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fromApi, fromPgnFile, openingFrom, parseTimeControl, timeClassOf, clocksOf, replay } from '../src/games.js';
+import { winChance, materialSwing, judgeGame } from '../src/judge.js';
+import { weaknesses, buildPlan, planProgress, schedule, isDue, puzzles, openings } from '../src/insights.js';
+import { Uci, evaluateGame } from '../src/uci.js';
+import { importGames } from '../src/chesscom.js';
+
+export async function nodeEngine() {
+  const p = spawn(process.execPath, ['node_modules/stockfish/bin/stockfish-19-lite-single.js']);
+  const u = new Uci((s) => p.stdin.write(s + '\n'));
+  createInterface({ input: p.stdout }).on('line', (l) => u.line(l));
+  await u.init();
+  return { u, stop: () => p.kill() };
+}
+
+const PGN = `[Event "Live Chess"]
+[Site "Chess.com"]
+[Date "2026.11.02"]
+[White "Me"]
+[Black "Rival"]
+[Result "0-1"]
+[ECOUrl "https://www.chess.com/openings/Kings-Pawn-Opening-Wayward-Queen-Attack-2...Nc6"]
+[UTCDate "2026.11.02"]
+[UTCTime "10:00:00"]
+[WhiteElo "1000"]
+[BlackElo "1010"]
+[TimeControl "600"]
+[Termination "Rival won by resignation"]
+[Link "https://www.chess.com/game/live/1"]
+
+1. e4 {[%clk 0:09:58]} 1... e5 {[%clk 0:09:57]} 2. Qh5 {[%clk 0:09:50]} 2... Nc6 {[%clk 0:09:50]} 3. Qxf7+ {[%clk 0:09:49.5]} 3... Kxf7 {[%clk 0:09:45]} 0-1`;
+
+test('PGN import reads side, result, clocks and opening', () => {
+  const [g] = fromPgnFile('me', PGN);
+  assert.equal(g.color, 'white'); assert.equal(g.result, 'loss'); assert.equal(g.how, 'resigned');
+  assert.equal(g.timeClass, 'rapid'); assert.equal(g.family, 'Kings Pawn Opening');
+  assert.deepEqual(clocksOf(PGN).slice(0, 5), [598, 597, 590, 590, 589.5]);
+  assert.equal(fromPgnFile('stranger', PGN).length, 0);
+});
+test('time controls', () => {
+  assert.equal(timeClassOf(parseTimeControl('60')), 'bullet');
+  assert.equal(timeClassOf(parseTimeControl('180+2')), 'blitz');
+  assert.equal(timeClassOf(parseTimeControl('600')), 'rapid');
+  assert.equal(timeClassOf(parseTimeControl('1/86400')), 'daily');
+});
+test('opening names', () => {
+  assert.deepEqual(openingFrom({ ECOUrl: 'https://www.chess.com/openings/Sicilian-Defense-Open-Najdorf-Variation-6.Be2' }), { opening: 'Sicilian Defense Open Najdorf Variation', family: 'Sicilian Defense' });
+  assert.equal(openingFrom({ ECOUrl: 'x/Queens-Gambit-Declined-3.Nc3' }).family, 'Queens Gambit Declined');
+  assert.equal(openingFrom({}).family, 'Unknown opening');
+});
+test('API records: results, and variants skipped', () => {
+  const g = { rules: 'chess', pgn: PGN, url: 'u', time_control: '600', time_class: 'rapid', end_time: 1, rated: true, white: { username: 'Me', rating: 1, result: 'timeout' }, black: { username: 'Rival', rating: 2, result: 'win' } };
+  assert.equal(fromApi('ME', g).result, 'loss'); assert.equal(fromApi('rival', g).result, 'win'); assert.equal(fromApi('rival', g).how, 'timeout');
+  assert.equal(fromApi('me', { ...g, white: { ...g.white, result: 'repetition' }, black: { ...g.black, result: 'repetition' } }).result, 'draw');
+  assert.equal(fromApi('me', { ...g, rules: 'chess960' }), null);
+});
+test('import goes newest first, skips finished months, stops at the limit', async () => {
+  const seen = [];
+  const A = (m) => `https://api.chess.com/pub/player/me/games/2020/${m}`;
+  const game = (id) => ({ rules: 'chess', pgn: PGN, url: id, time_control: '600', end_time: 1, white: { username: 'Me', result: 'win' }, black: { username: 'R', result: 'resigned' } });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u) => { seen.push(u); return { ok: true, status: 200, json: async () => (u.endsWith('archives') ? { archives: [A('01'), A('02'), A('03')] } : { games: [game(u + 'a'), game(u + 'b')] }) }; };
+  try {
+    const r = await importGames('Me', { months: { [A('03')]: true }, enough: 2, older: true });
+    assert.deepEqual(seen.slice(1), [A('02')]); assert.equal(r.games.length, 2); assert.equal(r.more, true); assert.ok(r.months[A('02')]);
+    seen.length = 0;
+    const s = await importGames('Me', { months: { [A('02')]: true } });
+    assert.deepEqual(seen.slice(1), [A('03')]); assert.equal(s.more, true);
+    // A month that fails partway keeps the games already fetched.
+    const inner = globalThis.fetch;
+    globalThis.fetch = async (u) => (u === A('02') ? { ok: false, status: 500 } : inner(u));
+    const part = await importGames('Me', {});
+    assert.equal(part.games.length, 2); assert.equal(part.partial, true); assert.equal(part.more, true); assert.ok(!part.months[A('02')]);
+  } finally { globalThis.fetch = real; }
+});
+test('win chance is symmetric and handles mates', () => {
+  assert.equal(winChance({ cp: 0 }, 'white'), 50);
+  assert.equal(winChance({ mate: -3 }, 'black'), 100);
+  assert.equal(winChance({ mate: 0, winner: 'white' }, 'white'), 100);
+  assert.ok(Math.abs(winChance({ cp: 200 }, 'white') + winChance({ cp: 200 }, 'black') - 100) < 1e-9);
+});
+test('material swing ignores even trades', () => {
+  const fen = '4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1';
+  assert.equal(materialSwing(fen, ['e4d5', 'e8d7', 'e1d2'], 'white'), 1);
+  const trade = '3rk3/8/8/8/8/8/8/3RK3 w - - 0 1';
+  assert.equal(materialSwing(trade, ['d1d8', 'e8d8', 'e1d2'], 'white'), 0);
+});
+test('Stockfish judges a queen giveaway as a hanging-piece blunder', async () => {
+  const e = await nodeEngine();
+  try {
+    const [g] = fromPgnFile('me', PGN);
+    g.report = judgeGame(g, await evaluateGame(e.u, replay(g.pgn), 50000));
+    const m = g.report.moves[4];
+    assert.equal(m.san, 'Qxf7+'); assert.equal(m.grade, 'blunder'); assert.equal(m.reason, 'hanging'); assert.equal(m.phase, 'opening');
+    assert.equal(m.clock, 590); assert.equal(m.spent, 0.5);
+    const top = weaknesses([g]).filter((w) => w.count).map((w) => w.key).sort();
+    assert.deepEqual(top, ['hanging', 'opening', 'rushed']);
+    assert.equal(puzzles([g]).length, 1);
+    // Mate on the board must be scored for the winner.
+    const mate = fromPgnFile('me', PGN.replace(/1\. e4[\s\S]*/, '1. f3 e5 2. g4 Qh4# 0-1'))[0];
+    const r = judgeGame(mate, await evaluateGame(e.u, replay(mate.pgn), 50000));
+    assert.equal(r.moves[3].drop, 0); assert.equal(r.moves[2].reason, 'threat');
+  } finally { e.stop(); }
+});
+const fake = (i, extra = {}) => ({ id: 'g' + i, color: 'white', result: i % 2 ? 'win' : 'loss', how: 'resigned', family: 'X', base: 600, timeClass: 'rapid', endTime: 1000 + i, report: { accuracy: 80, moves: [{ ply: 40, mine: true, reason: 'hanging', phase: 'middlegame', drop: 30, before: 60, after: 30, grade: 'blunder', best: ['a2a3'], reply: [], ...extra }] } });
+test('plan needs enough games, ranks by cost and fits the time available', () => {
+  assert.equal(buildPlan([fake(1)]), null);
+  const games = Array.from({ length: 12 }, (_, i) => fake(i));
+  const p = buildPlan(games, { hours: 4, now: 5000 });
+  assert.equal(p.focus[0].key, 'hanging'); assert.equal(p.focus[0].baseline, 1); assert.equal(p.focus[0].target, 0.75);
+  const mins = p.tasks.reduce((s, t) => s + t.minutes, 0);
+  assert.ok(Math.abs(mins - 240) <= 15, String(mins));
+  assert.equal(planProgress(p, games).games, 0);
+  assert.equal(planProgress(p, [...games, { ...fake(99), endTime: 9000 }]).focus[0].now, 1);
+});
+test('repetition schedule', () => {
+  const a = schedule(null, true, 0); assert.equal(a.due, 864e5); assert.equal(isDue(a, 1), false);
+  assert.equal(schedule(a, true, 0).due, 3 * 864e5); assert.equal(schedule(a, false, 0).box, 0); assert.equal(isDue(undefined), true);
+});
+test('openings compare with rating expectation', () => {
+  const o = openings(Array.from({ length: 6 }, (_, i) => ({ ...fake(0), id: i, myRating: 1000, oppRating: 1000 })))[0];
+  assert.equal(o.expected, 0.5); assert.equal(o.score, 0); assert.ok(o.gap > 0.2);
+});

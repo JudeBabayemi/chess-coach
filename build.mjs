@@ -1,0 +1,23 @@
+// Packs the app, the board and Stockfish into one HTML file that opens without a server.
+import { build } from 'esbuild';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+const sf = 'node_modules/stockfish/bin/stockfish-19-lite-single';
+const wasm = readFileSync(`${sf}.wasm`).toString('base64');
+const worker = `const __w=Uint8Array.from(atob("${wasm}"),c=>c.charCodeAt(0));self.fetch=async()=>new Response(__w,{headers:{"Content-Type":"application/wasm"}});\n${readFileSync(`${sf}.js`, 'utf8')}`;
+const out = await build({
+  entryPoints: ['src/app.js'], bundle: true, minify: true, write: false, format: 'iife', target: 'es2022', charset: 'utf8',
+  plugins: [{ name: 'stockfish', setup(b) {
+    b.onResolve({ filter: /^virtual:stockfish-worker$/ }, (a) => ({ path: a.path, namespace: 'sf' }));
+    b.onLoad({ filter: /.*/, namespace: 'sf' }, () => ({ contents: worker, loader: 'text' }));
+  } }],
+});
+const cg = 'node_modules/@lichess-org/chessground/assets/chessground.';
+const css = ['base', 'brown', 'cburnett'].map((n) => readFileSync(`${cg}${n}.css`, 'utf8')).join('\n') + readFileSync('src/style.css', 'utf8');
+mkdirSync('dist', { recursive: true });
+const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chess Coach</title>
+<!-- GPL-3.0. Includes Stockfish.js, chessground (GPL-3.0) and chess.js (BSD-2-Clause). Source: see the chess-coach project. -->
+<style>${css}</style></head><body><div id="app"></div><noscript>Chess Coach needs JavaScript.</noscript>
+<script>${out.outputFiles[0].text}</script></body></html>`;
+writeFileSync('dist/chess-coach.html', html);
+console.log(`dist/chess-coach.html ${(html.length / 1e6).toFixed(1)} MB`);

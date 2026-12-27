@@ -1,1 +1,29 @@
-# chess-coach
+# Chess Coach
+
+Imports your chess.com games, checks them with Stockfish on your own device, and builds a four-week training plan from the mistakes that cost you most.
+
+## Use it
+
+Open `dist/chess-coach.html` in a current desktop browser. No install or account. Enter your chess.com username, wait for the analysis, then open **Plan**.
+
+Everything is stored in that browser. Use Settings > Save a backup before clearing browser data or moving the file. The only site contacted is `api.chess.com`.
+
+## Change it
+
+    npm install
+    npm test
+    npm run build
+
+- `src/chesscom.js`, `src/games.js`: import from the API or a PGN file
+- `src/uci.js`, `src/pool.js`: Stockfish in background workers
+- `src/judge.js`: what each move cost, and why
+- `src/insights.js`: weaknesses, plan, progress, practice schedule
+- `src/app.js`, `src/charts.js`, `src/style.css`: the interface
+
+## How it judges
+
+Engine scores become winning chances (0-100). Losing 5, 10 or 15 points in one move is an inaccuracy, mistake or blunder. Weaknesses are ranked by winning chances lost per game. Reasons such as "hanging piece" are rules of thumb and will sometimes be wrong.
+
+## Licence
+
+GPL-3.0, because it bundles Stockfish and chessground. chess.js is BSD-2-Clause.

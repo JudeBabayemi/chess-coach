@@ -1,0 +1,20 @@
+{
+  "name": "chess-coach",
+  "version": "1.0.0",
+  "description": "Analyses your chess.com games and builds a training plan",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "GPL-3.0",
+  "dependencies": {
+    "@lichess-org/chessground": "^10.1.1",
+    "chess.js": "^1.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "stockfish": "^19.0.2"
+  },
+  "type": "module",
+  "private": true
+}
