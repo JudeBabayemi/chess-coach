@@ -3,10 +3,11 @@ import { Chessground } from '@lichess-org/chessground';
 import * as db from './db.js';
 import { importGames, monthLinks } from './chesscom.js';
 import { fromPgnFile, replay } from './games.js';
-import { judgeGame, winChance } from './judge.js';
+import { judgeGame, winChance, moveAccuracy } from './judge.js';
 import { analyseAll, sharedEngine } from './pool.js';
-import { AREAS, clockUse, LIVE, inClass, nextToAnalyse, MIN_GAMES, weaknesses, openings, summary, trend, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
+import { AREAS, clockUse, LIVE, inClass, nextToAnalyse, MIN_GAMES, weaknesses, openings, summary, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
 import { lineChart, bindChart } from './charts.js';
+import { rings, donut, gauge, dots, pills, sticks, spark, bindTips } from './cards.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -123,99 +124,105 @@ const shell = (body, on) => {
     <div id="status" role="status"></div><main tabindex="-1">${body}</main>`;
 };
 const links = (user) => `<p>Download from chess.com, then add the files here: ${monthLinks(user).map((m) => `<a href="${esc(m.url)}" target="_blank" rel="noopener">${m.date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</a>`).join(', ')}.</p>`;
-const welcome = () => `<main class="welcome"><h1>Chess Coach</h1>
-  <p class="lead">Find what costs you the most points in your chess.com games, and get a weekly plan to fix it.</p>
-  <div id="status" role="status"></div>
-  <form data-form="start">
+const welcome = () => `<main class="welcome"><div id="status" role="status"></div><div class="bento"><section class="card lime w6 lead-card"><h2>Chess Coach</h2><h1 class="mega">Find the leak. Fix it.</h1><p class="say">See what costs you the most points in your chess.com games, and get a weekly plan to work on it.</p></section>
+  <section class="card dark w6"><form data-form="start">
     <label>Chess.com username<input name="user" required value="${esc(S.user || '')}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row"><label>Main time control<select name="timeClass">${CLASSES.map((c) => `<option value="${c}">${className(c)}</option>`).join('')}</select></label>
     <label>Hours a week to practise<input name="hours" type="number" min="1" max="40" step="0.5" value="3"></label></div>
     <button class="primary" ${S.busy ? 'disabled' : ''}>Get my games</button>
     <details ${S.blocked ? 'open' : ''}><summary>Use a game file instead</summary>${S.user ? links(S.user) : ''}<label>PGN files of games you played under that username<input type="file" name="pgn" accept=".pgn,text/plain" multiple></label></details>
     <details><summary>Restore a backup</summary><label>Chess Coach backup file<input type="file" accept=".json,application/json" data-change="restore"></label></details>
-  </form>
-  <p class="fine">Analysis runs on this device, and your data stays in this browser. The app only contacts chess.com, to download your public games.</p></main>`;
+  </form></section></div>
+  <p class="fine foot-row">Analysis runs on this device, and your data stays in this browser. The app only contacts chess.com, to download your public games.</p></main>`;
 
 function needMore(what) {
   const g = current(), a = g.filter((x) => x.report).length;
-  if (!g.length) return `<section><h1>No ${S.profile.timeClass} games yet</h1><p>Pick another time control at the top, or play some games and sync.</p></section>`;
-  return `<section><h1>${what} needs ${MIN_GAMES} analysed games</h1><p>${a} of your ${S.profile.timeClass} games ${a === 1 ? 'is' : 'are'} analysed so far. Fewer than ${MIN_GAMES} would mostly show luck.</p>${S.job || S.busy ? '' : g.length > a ? '<button class="primary" data-act="analyse">Analyse my games</button>' : '<p>Play a few more, then sync.</p>'}</section>`;
+  if (!g.length) return `<section class="card dark empty"><h1>No ${S.profile.timeClass} games yet</h1><p>Pick another time control at the top, or play some games and sync.</p></section>`;
+  return `<section class="card dark empty"><h1>${what} needs ${MIN_GAMES} analysed games</h1><p>${a} of your ${S.profile.timeClass} games ${a === 1 ? 'is' : 'are'} analysed so far. Fewer than ${MIN_GAMES} would mostly show luck.</p>${S.job || S.busy ? '' : g.length > a ? '<button class="primary" data-act="analyse">Analyse my games</button>' : '<p>Play a few more, then sync.</p>'}</section>`;
 }
+
+const card = (cls, title, sub, body, side = '') => `<section class="card ${cls}"><div class="top"><div><h2>${title}</h2>${sub ? `<p class="cap">${sub}</p>` : ''}</div>${side}</div>${body}</section>`;
+const cap1 = (s) => s[0].toUpperCase() + s.slice(1);
 
 function overview() {
-  const games = current(), s = summary(games);
+  const games = current(), s = summary(games), tc = S.profile.timeClass;
   if (s.analysed < MIN_GAMES) return needMore('Your overview');
-  const all = weaknesses(games), ws = all.filter((w) => w.costPerGame > 0.05), top = ws[0], max = top?.costPerGame || 1;
-  const live = S.profile.timeClass === 'live', tr = live ? [] : trend(games), ops = openings(games).filter((o) => o.n >= 3).slice(0, 12);
-  const lo = tr.length ? Math.max(0, Math.floor((Math.min(...tr.map((t) => t.v)) - 3) / 10) * 10) : 0;
-  S.trend = tr.map((t) => ({ v: t.v, tip: `${day(t.t)}: ${t.v.toFixed(1)}% over the 10 games to here` }));
+  const live = tc === 'live', done = ordered(games.filter((g) => g.report));
+  const ws = weaknesses(games).filter((w) => w.costPerGame > 0.05), top = ws[0], max = top?.costPerGame || 1;
+  const classes = live ? LIVE.filter((c) => games.some((g) => g.timeClass === c)) : [tc];
+  const clocks = classes.filter((c) => c !== 'daily').map((c) => [c, clockUse(games.filter((g) => g.timeClass === c))]).filter(([, u]) => u.n >= MIN_GAMES);
+  const lost = clocks.reduce((a, [, u]) => a + u.losses, 0), flagged = clocks.reduce((a, [, u]) => a + u.onTime, 0);
+  const sets = live ? classes.map((c) => ({ name: className(c), v: summary(games.filter((g) => g.timeClass === c)).accuracy })).filter((x) => x.v !== null)
+    : ['opening', 'middlegame', 'endgame'].map((ph) => ({ name: cap1(ph), v: phaseAccuracy(done, ph) })).filter((x) => x.v !== null);
+  const byDay = {};
+  for (const g of games) { const k = new Date(g.endTime).toLocaleDateString('en-CA'); const d = (byDay[k] ||= { t: g.endTime, n: 0, p: 0 }); d.n++; d.p += g.result === 'win' ? 1 : g.result === 'draw' ? 0.5 : 0; }
+  const days = Object.values(byDay).sort((a, b) => a.t - b.t).slice(-15), dn = days.reduce((a, d) => a + d.n, 0), dp = days.reduce((a, d) => a + d.p, 0);
+  const ops = openings(games).filter((o) => o.n >= 3 && o.family !== 'Unknown opening').slice(0, 8);
+  const todo = puzzles(games).filter((p) => isDue(S.drills[p.id])).length;
+  const recent = done.slice(0, 30).reverse();
   const pending = games.filter((g) => !g.report && !g.broken).length;
-  return `<section class="hero"><p class="eyebrow">Biggest cost in your ${S.profile.timeClass} games</p><h1>${top ? AREAS[top.key].name : 'No clear weakness yet'}</h1>
-    ${top ? `<p class="lead">${AREAS[top.key].what} It costs you about ${one(top.costPerGame)} points of winning chances per game, across ${top.games} of ${s.analysed} analysed games.</p><a class="button primary" href="#plan">See my plan</a>` : ''}</section>
-  <dl class="stats">
-    ${live ? '' : `<div><dt>Rating</dt><dd>${s.rating ?? '–'}</dd></div>`}
-    <div><dt>Wins, draws, losses</dt><dd>${s.w} / ${s.d} / ${s.l}</dd></div>
-    <div><dt>Accuracy</dt><dd>${s.accuracy.toFixed(1)}%</dd></div>
-    <div><dt>Blunders per game</dt><dd>${one(s.blunders)}</dd></div>
-    <div><dt>Winning positions won</dt><dd>${s.winning ? `${s.converted} of ${s.winning}` : '–'}</dd></div></dl>
-  ${live ? byControl() : ''}${clockTable()}<section><h2>Where you lose points</h2><p class="sub">Winning chances lost per game, in percentage points. One move can count in more than one row.</p>
-    <div class="bars">${ws.map((w) => `<details class="bar"><summary><span class="name">${AREAS[w.key].name}</span><span class="track"><span class="fill" style="width:${Math.max(1, (w.costPerGame / max) * 100)}%"></span></span><span class="val">${one(w.costPerGame)}</span></summary>
-      <div class="more"><p>${AREAS[w.key].what} Counted ${plural(w.count, 'time')}${w.flagged ? `, plus ${plural(w.flagged, 'loss').replace('losss', 'losses')} on time` : ''}, in ${plural(w.games, 'game')}.</p><ul>${w.examples.map((e) => { const g = S.games.find((x) => x.id === e.id); return `<li><a href="#game/${encodeURIComponent(e.id)}|${e.ply}">Move ${Math.floor(e.ply / 2) + 1} against ${esc(g.opp)}</a>, ${day(g.endTime)}</li>`; }).join('')}</ul></div></details>`).join('')}</div></section>
-  ${tr.length > 1 ? `<section><h2>Accuracy trend</h2><p class="sub">Average of each 10 games in a row, oldest to newest. This is the app's own accuracy score, so it will differ from chess.com's.</p>
-    ${lineChart({ id: 'trend', points: S.trend, min: lo, max: 100, ticks: [lo, (lo + 100) / 2, 100], label: `Accuracy from ${tr[0].v.toFixed(1)}% to ${tr.at(-1).v.toFixed(1)}%`, fmt: (v) => `${Math.round(v)}%` })}
-    <details><summary>Show as a table</summary><div class="scroll"><table><thead><tr><th>Up to</th><th class="n">Accuracy</th></tr></thead><tbody>${tr.map((t) => `<tr><td>${day(t.t)}</td><td class="n">${t.v.toFixed(1)}%</td></tr>`).join('')}</tbody></table></div></details></section>` : ''}
-  <section><h2>Openings</h2><p class="sub">From all ${plural(games.length, `${S.profile.timeClass} game`)} imported. Expected score allows for your opponents' ratings. Openings you played at least three times.</p>
-    ${ops.length ? `<div class="scroll"><table><thead><tr><th>Opening</th><th>Side</th><th class="n">Games</th><th class="n">Score</th><th class="n">Expected</th><th class="n">Chances after move 12</th></tr></thead><tbody>${ops.map((o) => `<tr><td>${esc(o.family)}</td><td>${o.color === 'white' ? 'White' : 'Black'}</td><td class="n">${o.n}</td><td class="n">${pct(o.score * 100)}</td><td class="n">${pct(o.expected * 100)}</td><td class="n">${o.exit === null ? '–' : pct(o.exit)}</td></tr>`).join('')}</tbody></table></div>` : '<p>No opening has come up three times yet.</p>'}</section>
-  <p class="fine">${s.analysed} of ${games.length} games analysed.${s.analysed < 30 ? ' Treat this as an early read; it gets more reliable from about 30 games.' : ''} ${pending && !S.job ? '<button data-act="analyse">Analyse 50 more</button>' : ''}</p>`;
+  return `<h1 class="sr">Overview of your ${tc} games</h1><div class="bento">
+  ${card('lime w6 lead-card', 'Biggest leak', `In your ${tc} games`, `<div class="push"><p class="mega">${top ? AREAS[top.key].name : 'Nothing stands out'}</p>${top ? `<p class="say">${AREAS[top.key].what} It showed up in ${top.games} of ${s.analysed} analysed games.</p>` : ''}</div>`, '<a class="button" href="#plan">See my plan</a>')}
+  ${card('orange w6 tall', 'Where you lose points', 'Winning chances lost per game. Select a row for examples.', `<div class="leaks">${ws.map((w) => `<details><summary><span class="ltrack"><span class="lfill" style="width:${Math.max(2, (w.costPerGame / max) * 100)}%"></span></span><span class="lname">${AREAS[w.key].name}</span><b>${one(w.costPerGame)}</b></summary>
+      <div class="more"><p>${AREAS[w.key].what} Counted ${plural(w.count, 'time')}${w.flagged ? `, plus ${w.flagged} lost on time` : ''}, in ${plural(w.games, 'game')}.</p><ul>${w.examples.map((e) => { const g = S.games.find((x) => x.id === e.id); return `<li><a href="#game/${encodeURIComponent(e.id)}|${e.ply}">Move ${Math.floor(e.ply / 2) + 1} against ${esc(g.opp)}</a>, ${day(g.endTime)}</li>`; }).join('')}</ul></div></details>`).join('')}</div><p class="cap foot">One move can count in more than one row.</p>`)}
+  ${lost ? card('blue w3', 'Lost on time', 'Share of your losses', `${donut((flagged / lost) * 100, `${flagged} of ${lost} losses were on time`)}<p class="under">${flagged} of ${lost} losses</p>`) : ''}
+  ${card(`yellow ${lost ? 'w3' : 'w6'}`, 'Wins finished', 'Clearly winning games you won', s.winning ? `<div class="push">${gauge((s.converted / s.winning) * 100, `You won ${s.converted} of ${s.winning} clearly winning games`)}</div><p class="under">${s.converted} of ${s.winning} games</p>` : '<p class="push">No clearly winning positions yet.</p>')}
+  ${sets.length ? card('forest w4', 'Accuracy', live ? 'By time control' : 'By phase of the game', `${rings(sets, `${Math.round(s.accuracy)}%`)}<ul class="legend">${sets.map((x, i) => `<li><i class="s${i}"></i>${x.name}<b>${x.v.toFixed(1)}%</b></li>`).join('')}</ul>`) : ''}
+  ${clocks.length ? card('purple w4', 'Clock after 20 moves', 'Typical share of time left', `${pills(clocks.map(([c, u]) => ({ name: className(c), bars: [{ v: u.mine * 100, tip: `${className(c)}: you have ${pct(u.mine * 100)} left` }, { v: u.theirs * 100, cls: 'alt', tip: `${className(c)}: opponents have ${pct(u.theirs * 100)} left` }] })))}<p class="keys"><span><i></i>You</span><span><i class="alt"></i>Opponents</span></p>`) : ''}
+  ${card('dark w4', 'Rating', 'Across imported games', `<div class="ratings ${classes.length === 1 ? 'solo' : ''}">${classes.map((c) => { const r = games.filter((g) => g.timeClass === c && g.myRating).sort((a, b) => a.endTime - b.endTime).map((g) => g.myRating); if (!r.length) return ''; const d = r.at(-1) - r[0]; return `<div><p><span>${className(c)}</span><b>${r.at(-1)}</b><small>${d >= 0 ? '↑' : '↓'} ${Math.abs(d)}</small></p>${spark(r, `${className(c)}: from ${r[0]} to ${r.at(-1)}, best ${Math.max(...r)}`, classes.length === 1 ? 150 : 56)}</div>`; }).join('')}</div>`)}
+  ${card('white w5', 'Score by day', `Last ${plural(days.length, 'day')} you played. Each dot is 20%.`, dots(days.map((d) => ({ v: d.p / d.n, label: new Date(d.t).getDate(), tip: `${day(d.t)}: ${pct((d.p / d.n) * 100)} from ${plural(d.n, 'game')}` }))), `<p class="big">${pct((dp / dn) * 100)}</p>`)}
+  ${card('white w3 solo-phone', 'Blunders', 'Average per game', `<p class="mega hot push">${one(s.blunders)}</p>`)}
+  <a class="card dark w4 cta" href="#practice"><div class="top"><h2>Practice</h2><span class="plus" aria-hidden="true">+</span></div><p class="mega push">${todo ? `${todo} to solve` : 'All done'}</p><p class="cap">Positions from your own mistakes</p></a>
+  ${card('dark w8', 'Openings', 'Your score against what your ratings predict<span class="wide"> (the white line)</span>', ops.length ? `<div class="scroll"><table class="ops"><thead><tr><th>Opening</th><th class="n">Games</th><th>Score</th><th class="n">Against expected</th></tr></thead><tbody>${ops.map((o) => { const d = Math.round(o.score * 100) - Math.round(o.expected * 100); return `<tr><td>${esc(o.family)} <span class="muted">${cap1(o.color)}</span></td><td class="n">${o.n}</td><td><div class="score"><span class="strack"><span style="width:${o.score * 100}%"></span><i style="left:${o.expected * 100}%"></i></span><b>${pct(o.score * 100)}</b></div></td><td class="n"><span class="pill ${d > 2 ? 'up' : d < -2 ? 'down' : ''}">${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}</span></td></tr>`; }).join('')}</tbody></table></div>` : '<p>No opening has come up three times yet.</p>')}
+  ${card('white w4', 'Accuracy by game', `Last ${recent.length} analysed, oldest first`, `${sticks(recent.map((g) => ({ cls: g.result === 'win' ? '' : 'lost', v: g.report.accuracy ?? 0, tip: `${pct(g.report.accuracy ?? 0)} against ${g.opp}, ${className(g.timeClass)}, ${day(g.endTime)}` })))}<p class="keys"><span><i class="won"></i>Won</span><span><i class="lost"></i>Not won</span></p><p class="cap">This is the app's own score, so it differs from chess.com's.</p>`)}
+  </div>
+  <p class="fine foot-row">${s.analysed} of ${games.length} games analysed.${s.analysed < 30 ? ' Treat this as an early read; it gets more reliable from about 30 games.' : ''} ${pending && !S.job ? '<button data-act="analyse">Analyse 50 more</button>' : ''}</p>`;
 }
-
-function clockTable() {
-  const tc = S.profile.timeClass, rows = (tc === 'live' ? LIVE : tc === 'daily' ? [] : [tc]).map((c) => [c, clockUse(S.games.filter((g) => g.timeClass === c))]).filter(([, u]) => u.n >= MIN_GAMES);
-  return rows.length ? `<section><h2>Clock</h2><p class="sub">From all imported games. Time left is the typical (median) share of the starting clock after 20 moves each.</p><div class="scroll"><table><thead><tr><th>Control</th><th class="n">Losses on time</th><th class="n">Your time left</th><th class="n">Opponents' time left</th></tr></thead><tbody>${rows.map(([c, u]) => `<tr><td>${className(c)}</td><td class="n">${u.onTime} of ${u.losses}</td><td class="n">${pct(u.mine * 100)}</td><td class="n">${pct(u.theirs * 100)}</td></tr>`).join('')}</tbody></table></div></section>` : '';
-}
-function byControl() {
-  return `<section><h2>By time control</h2><p class="sub">Pick one at the top of the page for its full breakdown.</p><div class="scroll"><table><thead><tr><th>Control</th><th class="n">Rating</th><th class="n">Analysed</th><th class="n">Accuracy</th><th class="n">Blunders per game</th><th>Biggest cost</th></tr></thead><tbody>${LIVE.map((c) => {
-    const l = S.games.filter((g) => g.timeClass === c), s = summary(l), w = weaknesses(l)[0];
-    return l.length ? `<tr><td>${className(c)}</td><td class="n">${s.rating ?? '–'}</td><td class="n">${s.analysed}</td><td class="n">${s.accuracy === null ? '–' : `${s.accuracy.toFixed(1)}%`}</td><td class="n">${s.blunders === null ? '–' : one(s.blunders)}</td><td>${s.analysed >= MIN_GAMES ? AREAS[w.key].name : 'Too few games'}</td></tr>` : '';
-  }).join('')}</tbody></table></div></section>`;
+function phaseAccuracy(games, phase) {
+  let n = 0, t = 0;
+  for (const g of games) for (const m of g.report.moves) if (m.mine && m.phase === phase) { n++; t += moveAccuracy(m.drop); }
+  return n >= 20 ? t / n : null;
 }
 
 function plan() {
-  const games = current(), tc = S.profile.timeClass, p = S.plans[tc];
+  const games = current(), tc = S.profile.timeClass, saved = S.plans[tc];
+  let p = saved;
   if (!p) {
     if (games.filter((g) => g.report).length < MIN_GAMES) return needMore('Your plan');
-    const draft = buildPlan(games, { hours: S.profile.hours, timeClass: tc });
-    if (!draft) return '<section><h1>No repeated weakness found</h1><p>Analyse more games to give the plan something to work with.</p><button class="primary" data-act="analyse">Analyse more games</button></section>';
-    return `<section class="hero"><p class="eyebrow">Based on ${draft.basedOn} analysed ${tc} games</p><h1>Your plan is ready</h1><p class="lead">Four weeks on ${draft.focus.map((f) => AREAS[f.key].name.toLowerCase()).join(', then ')}. Starting it saves today's numbers, so you can see what changes.</p>
-      <div class="row end"><label>Hours a week<input type="number" min="1" max="40" step="0.5" value="${S.profile.hours}" data-change="hours"></label><button class="primary" data-act="startplan">Start this plan</button></div>${S.job ? '<p class="fine">Analysis is still running. Waiting for it to finish gives you a better plan.</p>' : ''}</section>${tasks(draft, false)}`;
+    p = buildPlan(games, { hours: S.profile.hours, timeClass: tc });
+    if (!p) return '<section class="card dark empty"><h1>No repeated weakness found</h1><p>Analyse more games to give the plan something to work with.</p><button class="primary" data-act="analyse">Analyse more games</button></section>';
   }
-  const week = Math.floor((Date.now() - p.created) / 6048e5), pr = planProgress(p, games);
-  return `<section class="hero"><p class="eyebrow">Started ${day(p.created)}, based on ${p.basedOn} ${tc} games</p><h1>${week < 4 ? `Week ${week + 1} of 4` : 'Four weeks done'}</h1>${week >= 4 ? '<p class="lead">Make a new plan from your latest games.</p>' : ''}</section>
-    ${tasks(p, true, week)}
-    <section><h2>Is it working?</h2><p class="sub">${pr.games ? `${plural(pr.games, `analysed ${tc} game`)} since you started.${pr.enough ? '' : ` Wait for ${MIN_GAMES} before reading much into this.`}` : 'Play some games and sync. Results since you started will show here.'}</p>
-    <div class="scroll"><table><thead><tr><th>Per game</th><th class="n">At the start</th><th class="n">Target</th><th class="n">Since then</th><th>Result</th></tr></thead><tbody>${pr.focus.map((f) => `<tr><td>${AREAS[f.key].unit[0].toUpperCase() + AREAS[f.key].unit.slice(1)}</td><td class="n">${f.baseline.toFixed(2)}</td><td class="n">${f.target.toFixed(2)}</td><td class="n">${f.now === null ? '–' : f.now.toFixed(2)}</td><td>${!pr.enough ? 'Too early' : f.now <= f.target ? '✓ Target met' : f.now < f.baseline ? '↘ Improving' : '→ Not yet'}</td></tr>`).join('')}</tbody></table></div></section>
-    <p class="fine"><button data-act="newplan">Make a new plan</button></p>`;
-}
-function tasks(p, live, week = 0) {
-  const t = p.ticks?.[week] || {}, total = p.tasks.reduce((s, x) => s + x.minutes, 0), done = p.tasks.filter((x) => t[x.id]).length;
-  return `<section><h2>Each week</h2><p class="sub">About ${total < 90 ? `${total} minutes` : `${+(total / 60).toFixed(1)} hours`} in total.${live ? ` ${done} of ${p.tasks.length} done this week.` : ''}</p>
-    <ul class="tasks">${p.tasks.map((x) => `<li>${live ? `<input type="checkbox" id="t-${x.id}" data-tick="${x.id}" ${t[x.id] ? 'checked' : ''}>` : ''}<div><label ${live ? `for="t-${x.id}"` : ''}>${esc(x.title)}</label><p>${esc(x.detail)}${x.go ? ` <a href="#${x.go}">${x.go.startsWith('practice') ? 'Open practice' : 'Show losses'}</a>` : ''}</p></div><span class="mins">${x.minutes} min</span></li>`).join('')}</ul></section>
-    <section><h2>Why these</h2>${p.focus.map((f) => `<h3>${AREAS[f.key].name}</h3><p>${AREAS[f.key].what} Counted ${plural(f.count, 'time')} in ${p.basedOn} games, costing ${one(f.cost)} points of winning chances per game.</p><p><strong>Habit:</strong> ${AREAS[f.key].habit}</p>`).join('')}</section>`;
+  const week = Math.floor((Date.now() - p.created) / 6048e5), pr = planProgress(p, games), t = p.ticks?.[week] || {};
+  const total = p.tasks.reduce((a, x) => a + x.minutes, 0), did = p.tasks.filter((x) => t[x.id]).reduce((a, x) => a + x.minutes, 0);
+  const hrs = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`);
+  const parts = [{ name: 'Play', m: 0 }, ...p.focus.map((f) => ({ name: AREAS[f.key].name, key: f.key, m: 0 })), { name: 'Review', m: 0 }];
+  for (const x of p.tasks) (x.id === 'play' ? parts[0] : x.id === 'review' ? parts.at(-1) : parts.find((q) => q.key === x.area)).m += x.minutes;
+  const tones = ['orange', 'purple', 'blue'];
+  return `<div class="bento">
+  ${saved ? card('lime w6 lead-card', week < 4 ? 'Your plan' : 'Plan finished', `Started ${day(p.created)}, from ${p.basedOn} ${tc} games`, `<div class="push"><h1 class="mega">${week < 4 ? `Week ${week + 1} of 4` : 'Four weeks done'}</h1><p class="say">${week < 4 ? `${hrs(total)} this week, on your three biggest leaks.`.replace('three', { 1: 'one', 2: 'two', 3: 'three' }[p.focus.length]) : 'Make a new plan from your latest games.'}</p></div>`, '<button data-act="newplan">New plan</button>')
+    : card('lime w6 lead-card', 'Plan ready', `From ${p.basedOn} analysed ${tc} games`, `<div class="push"><h1 class="mega">Four weeks to plug your leaks</h1><p class="say">Starting saves today's numbers, so you can see what changes.${S.job ? ' Analysis is still running; waiting gives you a better plan.' : ''}</p><div class="row end"><label>Hours a week<input type="number" min="1" max="40" step="0.5" value="${S.profile.hours}" data-change="hours"></label><button class="ink" data-act="startplan">Start this plan</button></div></div>`)}
+  ${saved ? card('yellow w6', 'Done this week', 'By time', `<div class="push">${gauge((did / total) * 100, `${hrs(did)} of ${hrs(total)} done this week`)}</div><p class="under">${hrs(did)} of ${hrs(total)}</p>`)
+    : card('white w6', 'Your week', 'Total practice time', `<p class="mega hot push">${hrs(total)}</p>`)}
+  ${card('white w12', 'Where the time goes', 'Each week', `<div class="split">${parts.filter((q) => q.m).map((q) => `<div style="flex:${q.m} 1 0" data-tip="${esc(`${q.name}: ${hrs(q.m)}`)}"><i></i><b>${hrs(q.m)}</b><span>${q.name}</span></div>`).join('')}</div>`)}
+  ${card('dark w12', 'To do this week', saved ? 'Tick each one off as you go. It resets every week.' : 'You can tick these off once you start the plan.', `<ul class="tasks">${p.tasks.map((x) => `<li>${saved ? `<input type="checkbox" id="t-${x.id}" data-tick="${x.id}" ${t[x.id] ? 'checked' : ''}>` : ''}<div><label ${saved ? `for="t-${x.id}"` : ''}>${esc(x.title)}</label><p>${esc(x.detail)}</p></div>${x.go ? `<a class="button" href="#${x.go}">${x.go.startsWith('practice') ? 'Practise' : 'Losses'}</a>` : ''}<b class="mins">${hrs(x.minutes)}</b></li>`).join('')}</ul>`)}
+  ${pr.focus.map((f, i) => { const a = AREAS[f.key], now = f.now, full = Math.max(f.baseline, now ?? 0) || 1; return card(`${tones[i]} w4 focus`, a.name, `${cap1(a.unit)}, per game`, `<div class="trio">${[['Start', f.baseline], ['Now', now], ['Target', f.target]].map(([n, v]) => `<div><b>${v === null ? '–' : v.toFixed(2)}</b><div class="ptrack"><div class="pfill ${n === 'Target' ? 'alt' : ''}" style="height:${v === null ? 0 : Math.max(4, (v / full) * 100)}%"></div></div><span>${n}</span></div>`).join('')}</div><p class="verdict">${!saved ? 'Starting point' : !pr.enough ? `${pr.games} of ${MIN_GAMES} games needed to judge` : now <= f.target ? '✓ Target met' : now < f.baseline ? '↘ Improving' : '→ No change yet'}</p><p class="habit"><strong>Habit:</strong> ${a.habit}</p>`); }).join('')}
+  </div>`;
 }
 
 function gamesList(arg) {
-  const all = ordered(current()), list = arg === 'loss' ? all.filter((g) => g.result === 'loss') : all;
-  return `<section><h1>Games</h1><div class="row"><a class="chip" href="#games" ${arg ? '' : 'aria-current="true"'}>All</a><a class="chip" href="#games/loss" ${arg === 'loss' ? 'aria-current="true"' : ''}>Losses</a></div>
-    ${list.length ? `<div class="scroll"><table><thead><tr><th>Opponent</th><th>Result</th><th>Opening</th><th class="n">Accuracy</th><th class="n">Blunders</th><th>Date</th></tr></thead><tbody>${list.slice(0, S.limit).map((g) => `<tr><td>${g.report ? `<a href="#game/${encodeURIComponent(g.id)}">${esc(g.opp)}</a>` : esc(g.opp)} ${g.oppRating ? `<span class="muted">${g.oppRating}</span>` : ''}</td><td>${g.result[0].toUpperCase() + g.result.slice(1)}</td><td>${esc(g.family)}</td><td class="n">${g.report?.accuracy != null ? pct(g.report.accuracy) : '–'}</td><td class="n">${g.report ? g.report.moves.filter((m) => m.mine && m.grade === 'blunder').length : '–'}</td><td class="nowrap">${day(g.endTime)}</td></tr>`).join('')}</tbody></table></div>` : '<p>Nothing here yet.</p>'}
-    <div class="row">${list.length > S.limit ? '<button data-act="showmore">Show more</button>' : ''}${all.some((g) => !g.report && !g.broken) && !S.job ? '<button data-act="analyse">Analyse more games</button>' : ''}${S.profile.more ? '<button data-act="older">Import older games</button>' : ''}</div></section>`;
+  const all = ordered(current()), list = arg === 'loss' ? all.filter((g) => g.result === 'loss') : all, s = summary(current());
+  const n = s.n || 1, seg = [['win', s.w, 'Wins'], ['draw', s.d, 'Draws'], ['loss', s.l, 'Losses']];
+  return `<div class="bento">${card('white w12', 'Games', `${s.n} imported, ${s.analysed} analysed`, `<div class="wdl">${seg.map(([k, v, name]) => (v ? `<div class="${k}" style="flex:${v} 1 0" data-tip="${name}: ${v} (${pct((v / n) * 100)})"></div>` : '')).join('')}</div><p class="keys">${seg.map(([k, v, name]) => `<span><i class="${k}"></i>${name} <b>${v}</b></span>`).join('')}</p>`)}
+  ${card('dark w12', arg === 'loss' ? 'Losses' : 'All games', 'Open an analysed game to see where it turned', `${list.length ? `<div class="scroll"><table><thead><tr><th>Opponent</th><th>Result</th><th>Opening</th><th class="n">Accuracy</th><th class="n">Blunders</th><th>Date</th></tr></thead><tbody>${list.slice(0, S.limit).map((g) => `<tr><td>${g.report ? `<a href="#game/${encodeURIComponent(g.id)}">${esc(g.opp)}</a>` : esc(g.opp)} ${g.oppRating ? `<span class="muted">${g.oppRating}</span>` : ''}</td><td><span class="pill ${{ win: 'up', loss: 'down' }[g.result] || ''}">${cap1(g.result)}</span></td><td>${esc(g.family)}</td><td class="n">${g.report?.accuracy != null ? pct(g.report.accuracy) : '–'}</td><td class="n">${g.report ? g.report.moves.filter((m) => m.mine && m.grade === 'blunder').length : '–'}</td><td class="nowrap">${day(g.endTime)}</td></tr>`).join('')}</tbody></table></div>` : '<p>Nothing here yet.</p>'}
+    <div class="row">${list.length > S.limit ? '<button data-act="showmore">Show more</button>' : ''}${all.some((g) => !g.report && !g.broken) && !S.job ? '<button data-act="analyse">Analyse more games</button>' : ''}${S.profile.more ? '<button data-act="older">Import older games</button>' : ''}</div>`, `<div class="row tabs"><a class="chip" href="#games" ${arg ? '' : 'aria-current="true"'}>All</a><a class="chip" href="#games/loss" ${arg === 'loss' ? 'aria-current="true"' : ''}>Losses</a></div>`)}</div>`;
 }
 
-const settings = () => `<section><h1>Settings</h1>
-  <p>Playing as <strong>${esc(S.profile.user)}</strong> on chess.com. ${plural(S.games.length, 'game')} saved in this browser.</p>
-  <label>Analysis strength<select data-change="depth">${[['quick', 'Quick: finds the big mistakes'], ['standard', 'Standard'], ['deep', 'Deep: several times slower']].map(([k, n]) => `<option value="${k}" ${k === S.profile.depth ? 'selected' : ''}>${n}</option>`).join('')}</select></label><p class="fine">Applies to games analysed from now on.</p>
-  <h2>Add games from a file</h2><p>Only needed if syncing does not work.</p>${links(S.profile.user)}<label>PGN files<input type="file" multiple accept=".pgn,text/plain" data-change="pgn"></label>
-  <h2>Backup</h2><p>Clearing your browser data deletes everything here, so save a copy now and then.</p><div class="row"><button data-act="backup">Save a backup</button></div><label>Restore a backup<input type="file" accept=".json,application/json" data-change="restore"></label>
-  <h2>Start over</h2><button class="danger" data-act="reset">Delete all saved data</button></section>`;
+const settings = () => `<h1 class="sr">Settings</h1><div class="bento">
+  ${card('lime w6', 'Account', 'On chess.com', `<p class="mega push">${esc(S.profile.user)}</p><p class="say">${plural(S.games.length, 'game')} saved in this browser</p>`)}
+  ${card('dark w6', 'Analysis strength', 'For games analysed from now on', `<label class="push"><span class="sr">Strength</span><select data-change="depth">${[['quick', 'Quick: finds the big mistakes'], ['standard', 'Standard'], ['deep', 'Deep: several times slower']].map(([k, n]) => `<option value="${k}" ${k === S.profile.depth ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`)}
+  ${card('white w6', 'Backup', 'Clearing your browser data deletes everything here', `<div class="push"><button class="ink" data-act="backup">Save a backup</button><label>Restore a backup<input type="file" accept=".json,application/json" data-change="restore"></label></div>`)}
+  ${card('white w6', 'Add games from a file', 'Only needed if syncing does not work', `<div class="push">${links(S.profile.user)}<label>PGN files<input type="file" multiple accept=".pgn,text/plain" data-change="pgn"></label></div>`)}
+  ${card('dark w12', 'Start over', 'Deletes games, analysis and plans from this browser', '', '<button class="danger" data-act="reset">Delete all saved data</button>')}</div>`;
 
 /* ---------- boards ---------- */
 const dests = (c) => { const m = new Map(); for (const x of c.moves({ verbose: true })) m.set(x.from, [...(m.get(x.from) || []), x.to]); return m; };
@@ -225,16 +232,15 @@ function mount(el, cfg) { ground?.destroy?.(); ground = Chessground(el, { animat
 function showGame(arg) {
   const cut = arg.lastIndexOf('|'), hasPly = cut > 0 && /^\d+$/.test(arg.slice(cut + 1));
   const g = S.games.find((x) => x.id === arg) || (hasPly && S.games.find((x) => x.id === arg.slice(0, cut)));
-  if (!g?.report) { $('main').innerHTML = '<section><h1>Game not found</h1><p>It may not be analysed yet.</p><a href="#games">Back to games</a></section>'; return; }
+  if (!g?.report) { $('main').innerHTML = '<section class="card dark empty"><h1>Game not found</h1><p>It may not be analysed yet.</p><a class="button" href="#games">Back to games</a></section>'; return; }
   const { moves, fens } = replay(g.pgn), rep = g.report;
   let at = hasPly && arg !== g.id ? Number(arg.slice(cut + 1)) + 1 : 0;
   const points = g.evals.map((e, i) => ({ v: winChance(e, g.color), tip: `${i ? `${Math.ceil(i / 2)}${i % 2 ? '.' : '...'} ${moves[i - 1].san}: ` : 'Start: '}${pct(winChance(e, g.color))} winning chances` }));
-  $('main').innerHTML = `<p><a href="#games">Back to games</a></p><h1>${esc(g.white)} against ${esc(g.black)}</h1>
-    <p class="sub">${g.result[0].toUpperCase() + g.result.slice(1)} as ${g.color === 'white' ? 'White' : 'Black'}, ${esc(g.opening)}, ${day(g.endTime)}${/^https:\/\//.test(g.url || '') ? `. <a href="${esc(g.url)}" target="_blank" rel="noopener">Open on chess.com</a>` : ''}</p>
-    <div class="review"><div><div class="board"></div><div class="row center"><button data-step="-9999">Start</button><button data-step="-1">Back</button><button data-step="1">Next</button><button data-step="miss">Next mistake</button></div></div>
-    <div><div class="note" aria-live="polite"></div><div class="moves">${rep.moves.map((m, i) => `${i % 2 ? '' : `<span class="num">${i / 2 + 1}.</span>`}<button data-ply="${i + 1}" class="${m.grade || ''}">${m.san}${m.grade ? ` ${GLYPH[m.grade]}` : ''}</button>`).join('')}</div></div></div>
-    <h2>Your winning chances</h2><p class="sub">After each move. Select a point to jump there.</p>${lineChart({ id: 'eval', points, min: 0, max: 100, ticks: [0, 50, 100], label: 'Your winning chances through the game', height: 150, fmt: (v) => `${v}%`, area: true, endLabel: false })}
-    <p class="fine">?? blunder, ? mistake, ?! inaccuracy. Use the arrow keys to step through.</p>`;
+  $('main').innerHTML = `<div class="pagehead"><a href="#games">Back to games</a><h1>${esc(g.white)} against ${esc(g.black)}</h1>
+    <p>${g.result[0].toUpperCase() + g.result.slice(1)} as ${g.color === 'white' ? 'White' : 'Black'}, ${esc(g.opening)}, ${day(g.endTime)}${/^https:\/\//.test(g.url || '') ? `. <a href="${esc(g.url)}" target="_blank" rel="noopener">Open on chess.com</a>` : ''}</p></div>
+    <div class="review"><div class="card dark"><div class="board"></div><div class="row center"><button data-step="-9999">Start</button><button data-step="-1">Back</button><button data-step="1">Next</button><button data-step="miss">Next mistake</button></div></div>
+    <div class="stack"><section class="card white grow"><div class="note" aria-live="polite"></div></section><section class="card dark"><h2 class="sr">Moves</h2><div class="moves">${rep.moves.map((m, i) => `${i % 2 ? '' : `<span class="num">${i / 2 + 1}.</span>`}<button data-ply="${i + 1}" class="${m.grade || ''}">${m.san}${m.grade ? ` ${GLYPH[m.grade]}` : ''}</button>`).join('')}</div><p class="cap foot">?? blunder, ? mistake, ?! inaccuracy. Arrow keys step through.</p></section>
+    <section class="card dark"><h2>Your winning chances</h2><p class="cap">Select a point to jump there</p>${lineChart({ id: 'eval', points, min: 0, max: 100, ticks: [0, 50, 100], label: 'Your winning chances through the game', height: 200, wide: 560, fmt: (v) => `${v}%`, area: true, endLabel: false })}</section></div></div>`;
   mount($('.board'), { orientation: g.color, viewOnly: true, fen: fens[0] });
   const show = () => {
     at = Math.max(0, Math.min(moves.length, at));
@@ -242,8 +248,8 @@ function showGame(arg) {
     const flag = m?.grade && best?.length;
     ground.set({ fen: fens[at], lastMove: last ? [last.from, last.to] : undefined, check: new Chess(fens[at]).inCheck() });
     ground.setAutoShapes(flag ? [{ orig: best[0].slice(0, 2), dest: best[0].slice(2, 4), brush: 'green' }] : []);
-    $('.note').innerHTML = !m ? '<p>Starting position.</p>' : `<h3>${Math.ceil(at / 2)}${at % 2 ? '.' : '...'} ${m.san}${m.grade ? `, ${m.grade === 'inaccuracy' ? 'an' : 'a'} ${m.grade}` : ''}</h3>
-      <p>${m.mine ? 'Your' : "Your opponent's"} winning chances: ${pct(m.before)} before, ${pct(m.after)} after.${m.spent !== undefined ? ` Time spent: ${Math.round(m.spent)}s.` : ''}</p>
+    $('.note').innerHTML = !m ? '<h3>Starting position</h3><p>Select Next mistake to jump to the first turning point.</p>' : `<h3>${Math.ceil(at / 2)}${at % 2 ? '.' : '...'} ${m.san}${m.grade ? `, ${m.grade === 'inaccuracy' ? 'an' : 'a'} ${m.grade}` : ''}</h3>
+      <p class="swing">${pct(m.before)} → ${pct(m.after)}</p><p>${m.mine ? 'Your' : "Your opponent's"} winning chances${m.spent !== undefined ? `, after ${Math.round(m.spent)}s of thought` : ''}</p>
       ${flag ? `<p><strong>Better:</strong> ${sanLine(fens[at - 1], best)}</p>` : ''}${m.mine && m.reason && g.evals[at].pv.length ? `<p><strong>What it allowed:</strong> ${sanLine(fens[at], g.evals[at].pv)}</p>` : ''}`;
     document.querySelectorAll('.moves [aria-current]').forEach((b) => b.removeAttribute('aria-current'));
     const b = $(`.moves [data-ply="${at}"]`); b?.setAttribute('aria-current', 'true');
@@ -264,14 +270,13 @@ function practice(area) {
   // Repeats first, then unseen ones.
   due.sort((a, b) => !!S.drills[b.id] - !!S.drills[a.id]);
   const used = Object.keys(AREAS).filter((k) => all.some((p) => p.areas.includes(k)));
-  const top = `<h1>Practice</h1><p class="sub">Positions from your own games where you went wrong. Solved ones come back later, at longer gaps.</p>
-    <div class="row"><label>Show<select data-change="area"><option value="">All areas (${all.length})</option>${used.map((k) => `<option value="${k}" ${k === area ? 'selected' : ''}>${AREAS[k].name} (${all.filter((p) => p.areas.includes(k)).length})</option>`).join('')}</select></label></div>`;
+  const top = `<div class="pagehead"><h1>Practice</h1><p>Positions from your own games where you went wrong. Solved ones come back later, at longer gaps.</p>
+    <div class="row"><label><span class="sr">Area</span><select data-change="area"><option value="">All areas (${all.length})</option>${used.map((k) => `<option value="${k}" ${k === area ? 'selected' : ''}>${AREAS[k].name} (${all.filter((p) => p.areas.includes(k)).length})</option>`).join('')}</select></label></div></div>`;
   const p = due[0];
-  if (!p) { $('main').innerHTML = `${top}<section><h2>${pool.length ? 'Nothing due right now' : 'No positions yet'}</h2><p>${pool.length ? 'You have done every position here. They will come back when it is time to repeat them.' : 'Analyse some games first. Your mistakes become practice positions.'}</p></section>`; return; }
-  $('main').innerHTML = `${top}<div class="review"><div><div class="board"></div></div><div>
-    <p class="eyebrow">${plural(due.length, 'position')} to do</p><h2>${p.color === 'white' ? 'White' : 'Black'} to move</h2><p>Find a better move than the one you played against ${esc(p.opp)}, ${day(p.endTime)}.</p>
-    <form data-form="san" class="row end"><label>Or type a move<input name="san" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Nf3"></label><button>Play</button></form>
-    <div class="note" aria-live="polite"></div><div class="row" id="after"><button data-act="reveal">Show the answer</button></div></div></div>`;
+  if (!p) { $('main').innerHTML = `${top}<section class="card dark empty"><h2>${pool.length ? 'Nothing due right now' : 'No positions yet'}</h2><p>${pool.length ? 'You have done every position here. They will come back when it is time to repeat them.' : 'Analyse some games first. Your mistakes become practice positions.'}</p></section>`; return; }
+  $('main').innerHTML = `${top}<div class="review"><div class="card dark"><div class="board"></div></div><div class="stack"><section class="card yellow"><p class="cap eyebrow">${plural(due.length, 'position')} to do</p><h2 class="mega">${p.color === 'white' ? 'White' : 'Black'} to move</h2><p class="say">Find a better move than the one you played against ${esc(p.opp)}, ${day(p.endTime)}.</p></section><section class="card dark grow">
+    <form data-form="san" class="row end first"><label>Or type a move<input name="san" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Nf3"></label><button>Play</button></form>
+    <div class="note" aria-live="polite"></div><div class="row" id="after"><button data-act="reveal">Show the answer</button></div></section></div></div>`;
   let tried = false, over = false;
   const c = new Chess(p.fen);
   const reset = () => ground.set({ fen: p.fen, turnColor: p.color, lastMove: undefined, check: c.inCheck(), movable: { free: false, color: p.color, dests: dests(c), events: { after: (a, b) => answer({ from: a, to: b, promotion: 'q' }) } } });
@@ -317,7 +322,6 @@ function render() {
   if (!S.profile || (!S.games.length && !S.profile.synced)) { app.innerHTML = welcome(); if (S.profile) { app.querySelector('[name=user]').value = S.profile.user; } bar(); return; }
   const view = { overview, plan, games: () => gamesList(r.arg), settings, practice: () => '', game: () => '' }[r.name] || overview;
   app.innerHTML = shell(view(), r.name === 'game' ? 'games' : r.name); bar();
-  if (r.name === 'overview' && S.trend?.length > 1) bindChart(app, 'trend', S.trend);
   if (r.name === 'practice') practice(r.arg);
   if (r.name === 'game') showGame(r.arg);
 }
@@ -361,6 +365,7 @@ document.addEventListener('keydown', (e) => {
   if (!S.step || /INPUT|SELECT/.test(e.target.tagName) || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
   e.preventDefault(); S.step(e.key === 'ArrowLeft' ? -1 : 1);
 });
+bindTips();
 addEventListener('hashchange', () => { S.note = null; S.bad = false; render(); scrollTo(0, 0); });
 
 (async () => {

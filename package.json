@@ -12,6 +12,7 @@
     "chess.js": "^1.4.0"
   },
   "devDependencies": {
+    "@fontsource-variable/host-grotesk": "^6.0.0",
     "esbuild": "^0.28.2",
     "stockfish": "^19.0.2"
   },

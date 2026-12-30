@@ -18,7 +18,7 @@ Everything is stored in that browser. Use Settings > Save a backup before cleari
 - `src/uci.js`, `src/pool.js`: Stockfish in background workers
 - `src/judge.js`: what each move cost, and why
 - `src/insights.js`: weaknesses, plan, progress, practice schedule
-- `src/app.js`, `src/charts.js`, `src/style.css`: the interface
+- `src/app.js`, `src/cards.js`, `src/charts.js`, `src/style.css`: the interface
 
 ## How it judges
 
@@ -26,4 +26,4 @@ Engine scores become winning chances (0-100). Losing 5, 10 or 15 points in one m
 
 ## Licence
 
-GPL-3.0, because it bundles Stockfish and chessground. chess.js is BSD-2-Clause.
+GPL-3.0, because it bundles Stockfish and chessground. chess.js is BSD-2-Clause and the Host Grotesk font is OFL-1.1.
