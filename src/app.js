@@ -132,6 +132,7 @@ const welcome = () => `<main class="welcome"><h1>Chess Coach</h1>
     <label>Hours a week to practise<input name="hours" type="number" min="1" max="40" step="0.5" value="3"></label></div>
     <button class="primary" ${S.busy ? 'disabled' : ''}>Get my games</button>
     <details ${S.blocked ? 'open' : ''}><summary>Use a game file instead</summary>${S.user ? links(S.user) : ''}<label>PGN files of games you played under that username<input type="file" name="pgn" accept=".pgn,text/plain" multiple></label></details>
+    <details><summary>Restore a backup</summary><label>Chess Coach backup file<input type="file" accept=".json,application/json" data-change="restore"></label></details>
   </form>
   <p class="fine">Analysis runs on this device, and your data stays in this browser. The app only contacts chess.com, to download your public games.</p></main>`;
 
@@ -349,7 +350,7 @@ document.addEventListener('change', async (e) => {
     try {
       const d = JSON.parse(await t.files[0].text());
       if (d.app !== 'chess-coach' || !d.profile || !Array.isArray(d.games)) throw 0;
-      if (!confirm('Replace everything saved here with this backup?')) return;
+      if (S.games.length && !confirm('Replace everything saved here with this backup?')) return;
       S.job?.ctl.abort(); await db.clear(); await db.putGames(d.games);
       Object.assign(S, { profile: d.profile, games: d.games, plans: d.plans || {}, drills: d.drills || {}, note: 'Backup restored.', bad: false });
       await save('profile'); await save('plans'); await save('drills'); render();
