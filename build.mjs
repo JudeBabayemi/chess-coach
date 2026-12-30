@@ -19,6 +19,7 @@ mkdirSync('dist', { recursive: true });
 const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chess Coach</title>
 <!-- GPL-3.0. Includes Stockfish.js, chessground (GPL-3.0) and chess.js (BSD-2-Clause), Host Grotesk and Inter (OFL-1.1). Source: see the chess-coach project. -->
+<script>(()=>{let s=['green','device'];try{s=(localStorage.getItem('chess-coach-look')||'green device').split(' ')}catch{}const d=document.documentElement.dataset;d.look=s[0];d.mode=s[0]!=='green'||s[1]==='dark'||(s[1]==='device'&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light'})()</script>
 <style>${css}</style></head><body><div id="app"></div><noscript>Chess Coach needs JavaScript.</noscript>
 <script>${out.outputFiles[0].text}</script></body></html>`;
 writeFileSync('dist/chess-coach.html', html);

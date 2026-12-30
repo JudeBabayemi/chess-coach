@@ -118,6 +118,15 @@ function bar() {
   el.innerHTML = h;
 }
 const look = () => S.profile?.look || 'green';
+const deviceDark = matchMedia('(prefers-color-scheme: dark)');
+/** Colour cards is always dark. A copy is kept outside the database so the next visit starts in the right colours. */
+function paint() {
+  const theme = S.profile?.theme || 'device', el = document.documentElement;
+  el.dataset.look = look();
+  el.dataset.mode = look() !== 'green' || theme === 'dark' || (theme === 'device' && deviceDark.matches) ? 'dark' : 'light';
+  try { localStorage.setItem('chess-coach-look', `${look()} ${theme}`); } catch { /* storage is off */ }
+}
+deviceDark.addEventListener('change', paint);
 const shell = (body, on) => {
   const p = S.profile;
   const picker = `<select aria-label="Time control" data-change="timeClass">${CLASSES.map((c) => `<option value="${c}" ${c === p.timeClass ? 'selected' : ''}>${className(c)} (${S.games.filter((g) => inClass(g, c)).length})</option>`).join('')}</select>`;
@@ -191,9 +200,9 @@ function greenOverview() {
     ${lost ? card('white tint', 'How you lose', `${lost} losses in all imported games`, `${pie(parts)}<ul class="rows">${parts.map((p, i) => `<li><i style="background:${SHADES[i]}"></i>${p.name}<b>${p.v}</b><span class="pill">${pct((p.v / lost) * 100)}</span></li>`).join('')}</ul>`) : ''}
     ${card('white grow', 'Rating', 'Across imported games', `<div class="ratings">${classes.map((c) => { const r = games.filter((g) => g.timeClass === c && g.myRating).sort((a, b) => a.endTime - b.endTime).map((g) => g.myRating); if (!r.length) return ''; const d = r.at(-1) - r[0]; return `<div><p><span>${className(c)}</span><b>${r.at(-1)}</b><span class="pill ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}</span></p>${spark(r, `${className(c)}: from ${r[0]} to ${r.at(-1)}, best ${Math.max(...r)}`, 44)}</div>`; }).join('')}</div>`)}
   </div>
-  ${card('white w8 g-main', 'Where you lose points', 'Winning chances lost per game. Select a row for examples. One move can count in more than one row.', ws.length ? `<div class="leakrow">${bubbles(ws.slice(0, 4).map((w) => ({ name: AREAS[w.key].name, v: w.costPerGame, text: one(w.costPerGame) })))}<div class="gl">${ws.map((w, i) => `<details><summary><i style="background:${SHADES[i] || '#c9ceca'}"></i><span>${AREAS[w.key].name}</span><b>${one(w.costPerGame)}</b><span class="gt"><em style="width:${(w.costPerGame / max) * 100}%"></em></span></summary>${leakMore(w)}</details>`).join('')}</div></div>` : '<p>Nothing stands out yet.</p>')}
+  ${card('white w8 g-main', 'Where you lose points', 'Winning chances lost per game. Select a row for examples. One move can count in more than one row.', ws.length ? `<div class="leakrow">${bubbles(ws.slice(0, 4).map((w) => ({ name: AREAS[w.key].name, v: w.costPerGame, text: one(w.costPerGame) })))}<div class="gl">${ws.map((w, i) => `<details><summary><i style="background:${SHADES[i] || 'var(--rest)'}"></i><span>${AREAS[w.key].name}</span><b>${one(w.costPerGame)}</b><span class="gt"><em style="width:${(w.costPerGame / max) * 100}%"></em></span></summary>${leakMore(w)}</details>`).join('')}</div></div>` : '<p>Nothing stands out yet.</p>')}
   ${card('white w4 g-side', 'Accuracy', `${live ? 'By time control' : 'By phase'}, from ${s.analysed} analysed games`, `<p class="mega">${s.accuracy.toFixed(1)}%</p><p class="cap">${one(s.blunders)} blunders per game</p><div class="gl accs">${acc.map((x) => `<div class="accrow"><span>${x.name}</span><b>${x.v.toFixed(1)}%</b><span class="gt"><em style="width:${x.v}%"></em></span>${x.b !== undefined ? `<small>${one(x.b)} blunders per game</small>` : ''}</div>`).join('')}</div><p class="cap foot">The app's own score, so it differs from chess.com's.</p>`)}
-  ${card('white w12', 'Openings', 'Your score against what your ratings predict<span class="wide"> (the black line)</span>', ops.length ? openingTable(ops) : '<p>No opening has come up three times yet.</p>')}
+  ${card('white w12', 'Openings', 'Your score against what your ratings predict<span class="wide"> (the upright line)</span>', ops.length ? openingTable(ops) : '<p>No opening has come up three times yet.</p>')}
   </div><p class="fine foot-row">${s.analysed} of ${games.length} games analysed.${s.analysed < 30 ? ' Treat this as an early read; it gets more reliable from about 30 games.' : ''} ${pending && !S.job ? '<button data-act="analyse">Analyse 50 more</button>' : ''}</p>`;
 }
 
@@ -274,7 +283,7 @@ function gamesList(arg) {
 const settings = () => `<h1 class="sr">Settings</h1><div class="bento">
   ${card('lime w6', 'Account', 'On chess.com', `<p class="mega push">${esc(S.profile.user)}</p><p class="say">${plural(S.games.length, 'game')} saved in this browser</p>`)}
   ${card('dark w6', 'Analysis strength', 'For games analysed from now on', `<label class="push"><span class="sr">Strength</span><select data-change="depth">${[['quick', 'Quick: finds the big mistakes'], ['standard', 'Standard'], ['deep', 'Deep: several times slower']].map(([k, n]) => `<option value="${k}" ${k === S.profile.depth ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`)}
-  ${card('dark w12', 'Look', 'Switch any time. Your data stays the same.', `<div class="looks">${[['green', 'Calm green', ['#e0dcdd', ['#fff', '#003e20', '#09b35d']]], ['colour', 'Colour cards', ['#000', ['#cdff57', '#fb783c', '#a391ff']]]].map(([k, n, [bg, c]]) => `<button data-look-pick="${k}" aria-pressed="${look() === k}"><span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>${n}</button>`).join('')}</div>`)}
+  ${card('dark w12', 'Look', 'Switch any time. Your data stays the same.', `<div class="looks">${[['green', 'Calm green', ['#e0dcdd', ['#fff', '#003e20', '#09b35d']]], ['colour', 'Colour cards', ['#000', ['#cdff57', '#fb783c', '#a391ff']]]].map(([k, n, [bg, c]]) => `<button data-look-pick="${k}" aria-pressed="${look() === k}"><span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>${n}</button>`).join('')}</div>${look() === 'green' ? `<div class="looks" role="group" aria-label="Light or dark">${[['device', 'Match device', 'linear-gradient(90deg,#e0dcdd 50%,#0c0f0e 50%)', ['#fff', '#09b35d', '#28ad6b', '#303834']], ['light', 'Light', '#e0dcdd', ['#fff', '#003e20', '#09b35d']], ['dark', 'Dark', '#0c0f0e', ['#303834', '#cdf1dc', '#28ad6b']]].map(([k, n, bg, c]) => `<button data-theme="${k}" aria-pressed="${(S.profile.theme || 'device') === k}"><span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>${n}</button>`).join('')}</div>` : '<p class="cap">Colour cards is always dark.</p>'}`)}
   ${card('white w6', 'Backup', 'Clearing your browser data deletes everything here', `<div class="push"><button class="ink" data-act="backup">Save a backup</button><label>Restore a backup<input type="file" accept=".json,application/json" data-change="restore"></label></div>`)}
   ${card('white w6', 'Add games from a file', 'Only needed if syncing does not work', `<div class="push">${links(S.profile.user)}<label>PGN files<input type="file" multiple accept=".pgn,text/plain" data-change="pgn"></label></div>`)}
   ${card('dark w12', 'Start over', 'Deletes games, analysis and plans from this browser', '', '<button class="danger" data-act="reset">Delete all saved data</button>')}</div>`;
@@ -481,7 +490,7 @@ const after = (fen, u) => { const c = new Chess(fen); c.move({ from: u.slice(0, 
 /* ---------- render and events ---------- */
 function render() {
   const app = $('#app'), r = route();
-  document.documentElement.dataset.look = look();
+  paint();
   S.puzzle = null; S.step = null; S.jump = null; S.typed = null; S.playToken = null;
   if (!S.profile || (!S.games.length && !S.profile.synced)) { app.innerHTML = welcome(); if (S.profile) { app.querySelector('[name=user]').value = S.profile.user; } bar(); return; }
   const view = { overview, plan, games: () => gamesList(r.arg), settings, practice: () => '', game: () => '', play: () => '' }[r.name] || overview;
@@ -501,6 +510,7 @@ const ACT = {
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.lookPick) { S.profile.look = b.dataset.lookPick; save('profile'); render(); $(`[data-look-pick=${S.profile.look}]`)?.focus(); return; }
+  if (b.dataset.theme) { S.profile.theme = b.dataset.theme; save('profile'); render(); $(`[data-theme=${S.profile.theme}]`)?.focus(); return; }
   if (b.dataset.act) ACT[b.dataset.act](); else if (b.dataset.step) S.step?.(b.dataset.step); else if (b.dataset.ply) S.jump?.(Number(b.dataset.ply));
 });
 document.addEventListener('submit', (e) => {

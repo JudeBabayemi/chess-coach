@@ -15,7 +15,7 @@ export const ICON = {
   score: I('<path d="M5 20v-7M12 20V4M19 20v-11"/>'),
   cup: I('<path d="M7 4h10v6a5 5 0 01-10 0zM7 6H4c0 3 1 4.500 3 5M17 6h3c0 3-1 4.500-3 5M12 15v5M8.500 20h7"/>'),
 };
-export const SHADES = ['#003e20', '#00663a', '#0a8a4c', '#5fae83'];
+export const SHADES = [1, 2, 3, 4].map((n) => `var(--s${n})`);
 
 /** Pie of parts: [{ name, v }], largest first, starting at twelve o'clock. */
 export function pie(parts) {
@@ -25,7 +25,7 @@ export function pie(parts) {
   return `<svg class="pie" viewBox="0 0 200 200" role="img" aria-label="${attr(parts.map((p) => `${p.name} ${Math.round((p.v / total) * 100)}%`).join(', '))}">${parts.map((p, i) => {
     const s = a, share = p.v / total; a += share * 2 * Math.PI;
     const tip = `data-tip="${attr(`${p.name}: ${p.v} (${Math.round(share * 100)}%)`)}"`;
-    return share > 0.999 ? `<circle ${tip} cx="100" cy="100" r="96" fill="${SHADES[i]}"/>` : `<path ${tip} fill="${SHADES[i]}" d="M100 100L${at(s)}A96 96 0 ${share > 0.5 ? 1 : 0} 1 ${at(a)}Z"/>`;
+    return share > 0.999 ? `<circle ${tip} cx="100" cy="100" r="96" style="fill:${SHADES[i]}"/>` : `<path ${tip} style="fill:${SHADES[i]}" d="M100 100L${at(s)}A96 96 0 ${share > 0.5 ? 1 : 0} 1 ${at(a)}Z"/>`;
   }).join('')}</svg>`;
 }
 
@@ -45,7 +45,7 @@ export function bubbles(items) {
     done.push({ ...it, r, x: best.x, y: best.y });
   }
   const x0 = Math.min(...done.map((c) => c.x - c.r)) - 2, x1 = Math.max(...done.map((c) => c.x + c.r)) + 2, y0 = Math.min(...done.map((c) => c.y - c.r)) - 2, y1 = Math.max(...done.map((c) => c.y + c.r)) + 2;
-  return `<svg class="bubbles" viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${(x1 - x0).toFixed(1)} ${(y1 - y0).toFixed(1)}" role="img" aria-label="${attr(done.map((c) => `${c.name} ${c.text}`).join(', '))}">${done.map((c, i) => `<g data-tip="${attr(`${c.name}: ${c.text} points per game`)}"><circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${c.r.toFixed(1)}" fill="${SHADES[i]}"/><text x="${c.x.toFixed(1)}" y="${(c.y + c.r * 0.14).toFixed(1)}" font-size="${(c.r * 0.42).toFixed(1)}" class="${i === 3 ? 'dk' : ''}">${c.text}</text></g>`).join('')}</svg>`;
+  return `<svg class="bubbles" viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${(x1 - x0).toFixed(1)} ${(y1 - y0).toFixed(1)}" role="img" aria-label="${attr(done.map((c) => `${c.name} ${c.text}`).join(', '))}">${done.map((c, i) => `<g data-tip="${attr(`${c.name}: ${c.text} points per game`)}"><circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${c.r.toFixed(1)}" style="fill:${SHADES[i]}"/><text x="${c.x.toFixed(1)}" y="${(c.y + c.r * 0.14).toFixed(1)}" font-size="${(c.r * 0.42).toFixed(1)}" style="fill:var(--t${i + 1})">${c.text}</text></g>`).join('')}</svg>`;
 }
 
 /** Paired bars against a 0-100% axis. groups: [{ name, a, b, tipA, tipB }] */
