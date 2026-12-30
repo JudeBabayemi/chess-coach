@@ -7,6 +7,7 @@ import { judgeGame, winChance, moveAccuracy } from './judge.js';
 import { analyseAll, sharedEngine } from './pool.js';
 import { AREAS, clockUse, LIVE, inClass, nextToAnalyse, MIN_GAMES, weaknesses, openings, summary, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
 import { lineChart, bindChart } from './charts.js';
+import { ICON, SHADES, pie, bubbles, paired, clockCurve, change, lossParts } from './green.js';
 import { rings, donut, gauge, dots, pills, sticks, spark, bindTips } from './cards.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -115,11 +116,14 @@ function bar() {
   } else if (S.note) h = `<p class="status ${S.bad ? 'bad' : ''}" >${esc(S.note)} <button data-act="dismiss">Dismiss</button></p>`;
   el.innerHTML = h;
 }
+const look = () => S.profile?.look || 'green';
 const shell = (body, on) => {
   const p = S.profile;
+  const picker = `<select aria-label="Time control" data-change="timeClass">${CLASSES.map((c) => `<option value="${c}" ${c === p.timeClass ? 'selected' : ''}>${className(c)} (${S.games.filter((g) => inClass(g, c)).length})</option>`).join('')}</select>`;
+  if (look() === 'green') return greenShell(body, on, picker);
   return `<header><a class="brand" href="#overview">Chess Coach</a>
     <nav>${[['overview', 'Overview'], ['plan', 'Plan'], ['practice', 'Practice'], ['games', 'Games'], ['settings', 'Settings']].map(([k, n]) => `<a href="#${k}" ${on === k ? 'aria-current="page"' : ''}>${n}</a>`).join('')}</nav>
-    <div class="tools"><select aria-label="Time control" data-change="timeClass">${CLASSES.map((c) => `<option value="${c}" ${c === p.timeClass ? 'selected' : ''}>${className(c)} (${S.games.filter((g) => inClass(g, c)).length})</option>`).join('')}</select>
+    <div class="tools">${picker}
     <button data-act="sync" ${S.busy ? 'disabled' : ''}>Sync games</button></div></header>
     <div id="status" role="status"></div><main tabindex="-1">${body}</main>`;
 };
@@ -144,7 +148,56 @@ function needMore(what) {
 const card = (cls, title, sub, body, side = '') => `<section class="card ${cls}"><div class="top"><div><h2>${title}</h2>${sub ? `<p class="cap">${sub}</p>` : ''}</div>${side}</div>${body}</section>`;
 const cap1 = (s) => s[0].toUpperCase() + s.slice(1);
 
+const leakMore = (w) => `<div class="more"><p>${AREAS[w.key].what} Counted ${plural(w.count, 'time')}${w.flagged ? `, plus ${w.flagged} lost on time` : ''}, in ${plural(w.games, 'game')}.</p><ul>${w.examples.map((e) => { const g = S.games.find((x) => x.id === e.id); return `<li><a href="#game/${encodeURIComponent(e.id)}|${e.ply}">Move ${Math.floor(e.ply / 2) + 1} against ${esc(g.opp)}</a>, ${day(g.endTime)}</li>`; }).join('')}</ul></div>`;
+const openingTable = (ops) => `<div class="scroll"><table class="ops"><thead><tr><th>Opening</th><th class="n">Games</th><th>Score</th><th class="n">Against expected</th></tr></thead><tbody>${ops.map((o) => { const d = Math.round(o.score * 100) - Math.round(o.expected * 100); return `<tr><td>${esc(o.family)} <span class="muted">${cap1(o.color)}</span></td><td class="n">${o.n}</td><td><div class="score"><span class="strack"><span style="width:${o.score * 100}%"></span><i style="left:${o.expected * 100}%"></i></span><b>${pct(o.score * 100)}</b></div></td><td class="n"><span class="pill ${d > 2 ? 'up' : d < -2 ? 'down' : ''}">${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}</span></td></tr>`; }).join('')}</tbody></table></div>`;
+const PAGES = { overview: 'Overview', plan: 'Plan', practice: 'Practice', games: 'Games', settings: 'Settings' };
+const KNIGHT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 21h11v-2.200c0-5.300-1-10.800-6.500-12.800L11 3 8.800 5.800C6.500 7.500 5 10 4 13l1.800 1.900 2.700-.9 2.700-1.500c-.3 2.700-3.700 3.700-4.200 6.500z"/></svg>';
+function greenShell(body, on, picker) {
+  const p = S.profile, a = (k) => `<a href="#${k}" ${on === k ? 'aria-current="page"' : ''}>${ICON[k]}${PAGES[k]}</a>`;
+  const todo = puzzles(current()).filter((x) => isDue(S.drills[x.id])).length;
+  return `<div class="app"><aside><a class="brand" href="#overview"><span class="logo">${KNIGHT}</span>Chess Coach</a>
+    <nav aria-label="Pages"><h2>MENU</h2>${['overview', 'plan', 'practice', 'games'].map(a).join('')}<h2>TOOLS</h2>${a('settings')}</nav>
+    ${todo ? `<div class="promo"><b>${todo} to solve</b><p>Positions from your own mistakes</p><a href="#practice">Start practice</a></div>` : ''}</aside>
+    <div><div class="bar"><div><h1>${PAGES[on] || 'Overview'}</h1><p class="date">${new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p></div>
+    <div class="tools">${picker}<button data-act="sync" ${S.busy ? 'disabled' : ''}>Sync games</button><div class="who"><span>${ICON.user}</span><span><b>${esc(p.user)}</b>chess.com</span></div></div></div>
+    <div id="status" role="status"></div><main tabindex="-1">${body}</main></div></div>`;
+}
+const stat = (cls, icon, label, value, note, pill = '') => `<section class="card stat w6 g-stat ${cls}"><div class="head"><span class="chipico">${ICON[icon]}</span>${pill}</div><h2 class="lab">${label}</h2><div class="figure"><b>${value}</b><span>${note}</span></div></section>`;
+function greenOverview() {
+  const games = current(), s = summary(games), tc = S.profile.timeClass;
+  if (s.analysed < MIN_GAMES) return needMore('Your overview');
+  const live = tc === 'live', classes = live ? LIVE.filter((c) => games.some((g) => g.timeClass === c)) : [tc];
+  const ws = weaknesses(games).filter((w) => w.costPerGame > 0.05), top = ws[0], max = top?.costPerGame || 1;
+  const share = (l) => { const x = l.filter((g) => g.result === 'loss'); return { n: x.length, v: x.length ? (x.filter((g) => g.how === 'timeout').length / x.length) * 100 : 0 }; };
+  const pts = (l) => ({ n: l.length, v: l.length ? (l.reduce((a, g) => a + (g.result === 'win' ? 1 : g.result === 'draw' ? 0.5 : 0), 0) / l.length) * 100 : 0 });
+  const dT = change(games, share), dS = change(games, pts), all = share(games);
+  const pill = (d, upGood) => { if (!d) return ''; const x = Math.round(d.now) - Math.round(d.was); return `<span class="pill ${!x || !d.clear ? '' : (x > 0) === upGood ? 'up' : 'down'}">${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x)} pts</span>`; };
+  const period = (d, t) => (d ? `${t}, last 30 days vs the 30 before` : `${t}, all imported games`);
+  const parts = lossParts(games), lost = parts.reduce((a, p) => a + p.v, 0), curve = clockCurve(games);
+  const ops = openings(games).filter((o) => o.n >= 3 && o.family !== 'Unknown opening').slice(0, 7), pending = games.filter((g) => !g.report && !g.broken).length;
+  const done = ordered(games.filter((g) => g.report));
+  const acc = live ? classes.map((c) => { const x = summary(games.filter((g) => g.timeClass === c)); return { name: className(c), v: x.accuracy, b: x.blunders }; }).filter((x) => x.v !== null)
+    : ['opening', 'middlegame', 'endgame'].map((ph) => ({ name: cap1(ph), v: phaseAccuracy(done, ph) })).filter((x) => x.v !== null);
+  return `<div class="bento">
+  <div class="w8 g-main"><div class="bento">
+    ${stat('lime', 'leak', 'Biggest leak', top ? AREAS[top.key].name : 'None yet', top ? `Seen in ${top.games} of ${s.analysed} analysed games` : '', '<a class="button" href="#plan">See my plan</a>')}
+    ${tc === 'daily' ? stat('', 'clock', 'Blunders', one(s.blunders), 'Average per game') : stat('', 'clock', 'Lost on time', pct(dT ? dT.now : all.v), period(dT, 'Share of losses'), pill(dT, false))}
+    ${stat('', 'score', 'Score', pct(dS ? dS.now : pts(games).v), period(dS, 'Points won'), pill(dS, true))}
+    ${stat('', 'cup', 'Winning positions won', s.winning ? pct((s.converted / s.winning) * 100) : '–', 'Analysed games where you were clearly winning', s.winning ? `<span class="pill">${s.converted} of ${s.winning}</span>` : '')}
+    ${curve.length ? card('white w12', 'Your clock against theirs', 'Typical share of starting time left after each move', `<p class="key2"><span><i></i>You</span><span><i class="b"></i>Opponents</span></p>${paired(curve.map((c) => ({ name: `Move ${c.move}`, a: c.mine, b: c.theirs, tipA: `Move ${c.move}: you have ${pct(c.mine)} left`, tipB: `Move ${c.move}: opponents have ${pct(c.theirs)} left` })))}`) : ''}
+  </div></div>
+  <div class="w4 g-side stack">
+    ${lost ? card('white tint', 'How you lose', `${lost} losses in all imported games`, `${pie(parts)}<ul class="rows">${parts.map((p, i) => `<li><i style="background:${SHADES[i]}"></i>${p.name}<b>${p.v}</b><span class="pill">${pct((p.v / lost) * 100)}</span></li>`).join('')}</ul>`) : ''}
+    ${card('white grow', 'Rating', 'Across imported games', `<div class="ratings">${classes.map((c) => { const r = games.filter((g) => g.timeClass === c && g.myRating).sort((a, b) => a.endTime - b.endTime).map((g) => g.myRating); if (!r.length) return ''; const d = r.at(-1) - r[0]; return `<div><p><span>${className(c)}</span><b>${r.at(-1)}</b><span class="pill ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}</span></p>${spark(r, `${className(c)}: from ${r[0]} to ${r.at(-1)}, best ${Math.max(...r)}`, 44)}</div>`; }).join('')}</div>`)}
+  </div>
+  ${card('white w8 g-main', 'Where you lose points', 'Winning chances lost per game. Select a row for examples. One move can count in more than one row.', ws.length ? `<div class="leakrow">${bubbles(ws.slice(0, 4).map((w) => ({ name: AREAS[w.key].name, v: w.costPerGame, text: one(w.costPerGame) })))}<div class="gl">${ws.map((w, i) => `<details><summary><i style="background:${SHADES[i] || '#c9ceca'}"></i><span>${AREAS[w.key].name}</span><b>${one(w.costPerGame)}</b><span class="gt"><em style="width:${(w.costPerGame / max) * 100}%"></em></span></summary>${leakMore(w)}</details>`).join('')}</div></div>` : '<p>Nothing stands out yet.</p>')}
+  ${card('white w4 g-side', 'Accuracy', `${live ? 'By time control' : 'By phase'}, from ${s.analysed} analysed games`, `<p class="mega">${s.accuracy.toFixed(1)}%</p><p class="cap">${one(s.blunders)} blunders per game</p><div class="gl accs">${acc.map((x) => `<div class="accrow"><span>${x.name}</span><b>${x.v.toFixed(1)}%</b><span class="gt"><em style="width:${x.v}%"></em></span>${x.b !== undefined ? `<small>${one(x.b)} blunders per game</small>` : ''}</div>`).join('')}</div><p class="cap foot">The app's own score, so it differs from chess.com's.</p>`)}
+  ${card('white w12', 'Openings', 'Your score against what your ratings predict<span class="wide"> (the black line)</span>', ops.length ? openingTable(ops) : '<p>No opening has come up three times yet.</p>')}
+  </div><p class="fine foot-row">${s.analysed} of ${games.length} games analysed.${s.analysed < 30 ? ' Treat this as an early read; it gets more reliable from about 30 games.' : ''} ${pending && !S.job ? '<button data-act="analyse">Analyse 50 more</button>' : ''}</p>`;
+}
+
 function overview() {
+  if (look() === 'green') return greenOverview();
   const games = current(), s = summary(games), tc = S.profile.timeClass;
   if (s.analysed < MIN_GAMES) return needMore('Your overview');
   const live = tc === 'live', done = ordered(games.filter((g) => g.report));
@@ -164,7 +217,7 @@ function overview() {
   return `<h1 class="sr">Overview of your ${tc} games</h1><div class="bento">
   ${card('lime w6 lead-card', 'Biggest leak', `In your ${tc} games`, `<div class="push"><p class="mega">${top ? AREAS[top.key].name : 'Nothing stands out'}</p>${top ? `<p class="say">${AREAS[top.key].what} It showed up in ${top.games} of ${s.analysed} analysed games.</p>` : ''}</div>`, '<a class="button" href="#plan">See my plan</a>')}
   ${card('orange w6 tall', 'Where you lose points', 'Winning chances lost per game. Select a row for examples.', `<div class="leaks">${ws.map((w) => `<details><summary><span class="ltrack"><span class="lfill" style="width:${Math.max(2, (w.costPerGame / max) * 100)}%"></span></span><span class="lname">${AREAS[w.key].name}</span><b>${one(w.costPerGame)}</b></summary>
-      <div class="more"><p>${AREAS[w.key].what} Counted ${plural(w.count, 'time')}${w.flagged ? `, plus ${w.flagged} lost on time` : ''}, in ${plural(w.games, 'game')}.</p><ul>${w.examples.map((e) => { const g = S.games.find((x) => x.id === e.id); return `<li><a href="#game/${encodeURIComponent(e.id)}|${e.ply}">Move ${Math.floor(e.ply / 2) + 1} against ${esc(g.opp)}</a>, ${day(g.endTime)}</li>`; }).join('')}</ul></div></details>`).join('')}</div><p class="cap foot">One move can count in more than one row.</p>`)}
+      ${leakMore(w)}</details>`).join('')}</div><p class="cap foot">One move can count in more than one row.</p>`)}
   ${lost ? card('blue w3', 'Lost on time', 'Share of your losses', `${donut((flagged / lost) * 100, `${flagged} of ${lost} losses were on time`)}<p class="under">${flagged} of ${lost} losses</p>`) : ''}
   ${card(`yellow ${lost ? 'w3' : 'w6'}`, 'Wins finished', 'Clearly winning games you won', s.winning ? `<div class="push">${gauge((s.converted / s.winning) * 100, `You won ${s.converted} of ${s.winning} clearly winning games`)}</div><p class="under">${s.converted} of ${s.winning} games</p>` : '<p class="push">No clearly winning positions yet.</p>')}
   ${sets.length ? card('forest w4', 'Accuracy', live ? 'By time control' : 'By phase of the game', `${rings(sets, `${Math.round(s.accuracy)}%`)}<ul class="legend">${sets.map((x, i) => `<li><i class="s${i}"></i>${x.name}<b>${x.v.toFixed(1)}%</b></li>`).join('')}</ul>`) : ''}
@@ -173,7 +226,7 @@ function overview() {
   ${card('white w5', 'Score by day', `Last ${plural(days.length, 'day')} you played. Each dot is 20%.`, dots(days.map((d) => ({ v: d.p / d.n, label: new Date(d.t).getDate(), tip: `${day(d.t)}: ${pct((d.p / d.n) * 100)} from ${plural(d.n, 'game')}` }))), `<p class="big">${pct((dp / dn) * 100)}</p>`)}
   ${card('white w3 solo-phone', 'Blunders', 'Average per game', `<p class="mega hot push">${one(s.blunders)}</p>`)}
   <a class="card dark w4 cta" href="#practice"><div class="top"><h2>Practice</h2><span class="plus" aria-hidden="true">+</span></div><p class="mega push">${todo ? `${todo} to solve` : 'All done'}</p><p class="cap">Positions from your own mistakes</p></a>
-  ${card('dark w8', 'Openings', 'Your score against what your ratings predict<span class="wide"> (the white line)</span>', ops.length ? `<div class="scroll"><table class="ops"><thead><tr><th>Opening</th><th class="n">Games</th><th>Score</th><th class="n">Against expected</th></tr></thead><tbody>${ops.map((o) => { const d = Math.round(o.score * 100) - Math.round(o.expected * 100); return `<tr><td>${esc(o.family)} <span class="muted">${cap1(o.color)}</span></td><td class="n">${o.n}</td><td><div class="score"><span class="strack"><span style="width:${o.score * 100}%"></span><i style="left:${o.expected * 100}%"></i></span><b>${pct(o.score * 100)}</b></div></td><td class="n"><span class="pill ${d > 2 ? 'up' : d < -2 ? 'down' : ''}">${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}</span></td></tr>`; }).join('')}</tbody></table></div>` : '<p>No opening has come up three times yet.</p>')}
+  ${card('dark w8', 'Openings', 'Your score against what your ratings predict<span class="wide"> (the white line)</span>', ops.length ? openingTable(ops) : '<p>No opening has come up three times yet.</p>')}
   ${card('white w4', 'Accuracy by game', `Last ${recent.length} analysed, oldest first`, `${sticks(recent.map((g) => ({ cls: g.result === 'win' ? '' : 'lost', v: g.report.accuracy ?? 0, tip: `${pct(g.report.accuracy ?? 0)} against ${g.opp}, ${className(g.timeClass)}, ${day(g.endTime)}` })))}<p class="keys"><span><i class="won"></i>Won</span><span><i class="lost"></i>Not won</span></p><p class="cap">This is the app's own score, so it differs from chess.com's.</p>`)}
   </div>
   <p class="fine foot-row">${s.analysed} of ${games.length} games analysed.${s.analysed < 30 ? ' Treat this as an early read; it gets more reliable from about 30 games.' : ''} ${pending && !S.job ? '<button data-act="analyse">Analyse 50 more</button>' : ''}</p>`;
@@ -220,6 +273,7 @@ function gamesList(arg) {
 const settings = () => `<h1 class="sr">Settings</h1><div class="bento">
   ${card('lime w6', 'Account', 'On chess.com', `<p class="mega push">${esc(S.profile.user)}</p><p class="say">${plural(S.games.length, 'game')} saved in this browser</p>`)}
   ${card('dark w6', 'Analysis strength', 'For games analysed from now on', `<label class="push"><span class="sr">Strength</span><select data-change="depth">${[['quick', 'Quick: finds the big mistakes'], ['standard', 'Standard'], ['deep', 'Deep: several times slower']].map(([k, n]) => `<option value="${k}" ${k === S.profile.depth ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`)}
+  ${card('dark w12', 'Look', 'Switch any time. Your data stays the same.', `<div class="looks">${[['green', 'Calm green', ['#e0dcdd', ['#fff', '#003e20', '#09b35d']]], ['colour', 'Colour cards', ['#000', ['#cdff57', '#fb783c', '#a391ff']]]].map(([k, n, [bg, c]]) => `<button data-look-pick="${k}" aria-pressed="${look() === k}"><span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>${n}</button>`).join('')}</div>`)}
   ${card('white w6', 'Backup', 'Clearing your browser data deletes everything here', `<div class="push"><button class="ink" data-act="backup">Save a backup</button><label>Restore a backup<input type="file" accept=".json,application/json" data-change="restore"></label></div>`)}
   ${card('white w6', 'Add games from a file', 'Only needed if syncing does not work', `<div class="push">${links(S.profile.user)}<label>PGN files<input type="file" multiple accept=".pgn,text/plain" data-change="pgn"></label></div>`)}
   ${card('dark w12', 'Start over', 'Deletes games, analysis and plans from this browser', '', '<button class="danger" data-act="reset">Delete all saved data</button>')}</div>`;
@@ -270,7 +324,7 @@ function practice(area) {
   // Repeats first, then unseen ones.
   due.sort((a, b) => !!S.drills[b.id] - !!S.drills[a.id]);
   const used = Object.keys(AREAS).filter((k) => all.some((p) => p.areas.includes(k)));
-  const top = `<div class="pagehead"><h1>Practice</h1><p>Positions from your own games where you went wrong. Solved ones come back later, at longer gaps.</p>
+  const top = `<div class="pagehead">${look() === 'green' ? '' : '<h1>Practice</h1>'}<p>Positions from your own games where you went wrong. Solved ones come back later, at longer gaps.</p>
     <div class="row"><label><span class="sr">Area</span><select data-change="area"><option value="">All areas (${all.length})</option>${used.map((k) => `<option value="${k}" ${k === area ? 'selected' : ''}>${AREAS[k].name} (${all.filter((p) => p.areas.includes(k)).length})</option>`).join('')}</select></label></div></div>`;
   const p = due[0];
   if (!p) { $('main').innerHTML = `${top}<section class="card dark empty"><h2>${pool.length ? 'Nothing due right now' : 'No positions yet'}</h2><p>${pool.length ? 'You have done every position here. They will come back when it is time to repeat them.' : 'Analyse some games first. Your mistakes become practice positions.'}</p></section>`; return; }
@@ -318,6 +372,7 @@ const after = (fen, u) => { const c = new Chess(fen); c.move({ from: u.slice(0, 
 /* ---------- render and events ---------- */
 function render() {
   const app = $('#app'), r = route();
+  document.documentElement.dataset.look = look();
   S.puzzle = null; S.step = null;
   if (!S.profile || (!S.games.length && !S.profile.synced)) { app.innerHTML = welcome(); if (S.profile) { app.querySelector('[name=user]').value = S.profile.user; } bar(); return; }
   const view = { overview, plan, games: () => gamesList(r.arg), settings, practice: () => '', game: () => '' }[r.name] || overview;
@@ -335,6 +390,7 @@ const ACT = {
 };
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.lookPick) { S.profile.look = b.dataset.lookPick; save('profile'); render(); $(`[data-look-pick=${S.profile.look}]`)?.focus(); return; }
   if (b.dataset.act) ACT[b.dataset.act](); else if (b.dataset.step) S.step?.(b.dataset.step); else if (b.dataset.ply) S.jump?.(Number(b.dataset.ply));
 });
 document.addEventListener('submit', (e) => {

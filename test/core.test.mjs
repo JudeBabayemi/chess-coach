@@ -6,6 +6,7 @@ import { fromApi, fromPgnFile, openingFrom, parseTimeControl, timeClassOf, clock
 import { winChance, materialSwing, judgeGame } from '../src/judge.js';
 import { weaknesses, buildPlan, planProgress, schedule, isDue, puzzles, openings, nextToAnalyse, clockUse } from '../src/insights.js';
 import { Uci, evaluateGame } from '../src/uci.js';
+import { change, clockCurve, lossParts, bubbles } from '../src/green.js';
 import { importGames } from '../src/chesscom.js';
 
 export async function nodeEngine() {
@@ -142,4 +143,16 @@ test('clock use reads both sides after 20 moves', () => {
   const pgn = Array.from({ length: 40 }, (_, i) => `x {[%clk 0:0${i % 2 ? 4 : 2}:00]}`).join(' ');
   const u = clockUse([{ pgn, color: 'white', base: 300, result: 'loss', how: 'timeout' }, { pgn: '', color: 'black', base: 300, result: 'loss', how: 'resigned' }]);
   assert.deepEqual(u, { losses: 2, onTime: 1, n: 1, mine: 0.4, theirs: 0.8 });
+});
+test('green look numbers', () => {
+  const D = 864e5, now = 100 * D, mk = (n, ago, v) => Array.from({ length: n }, () => ({ endTime: now - ago * D, v }));
+  const pick = (l) => ({ n: l.length, v: l.reduce((a, g) => a + g.v, 0) / (l.length || 1) });
+  assert.equal(change([...mk(30, 5, 60), ...mk(5, 40, 50)], pick, now), null);
+  assert.deepEqual(change([...mk(30, 5, 60), ...mk(30, 40, 50)], pick, now), { now: 60, was: 50, diff: 10, clear: false });
+  assert.equal(change([...mk(900, 5, 60), ...mk(900, 40, 50)], pick, now).clear, true);
+  const pgn = Array.from({ length: 10 }, (_, i) => `[%clk 0:0${i % 2 ? 4 : 2}:00]`).join(' ');
+  const c = clockCurve(Array.from({ length: 10 }, () => ({ pgn, color: 'black', base: 300, timeClass: 'blitz' })));
+  assert.deepEqual(c, [{ move: 5, n: 10, mine: 80, theirs: 40 }]);
+  assert.deepEqual(lossParts([{ result: 'loss', how: 'timeout' }, { result: 'loss', how: 'timeout' }, { result: 'loss', how: 'abandoned' }, { result: 'win', how: 'timeout' }]), [{ name: 'Out of time', v: 2 }, { name: 'Other', v: 1 }]);
+  assert.equal((bubbles([{ name: 'a', v: 9, text: '9' }, { name: 'b', v: 1, text: '1' }]).match(/<circle/g) || []).length, 2);
 });

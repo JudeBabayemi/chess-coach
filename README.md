@@ -8,6 +8,10 @@ Open `dist/chess-coach.html` in a current desktop browser. No install or account
 
 Everything is stored in that browser. Use Settings > Save a backup before clearing browser data or moving the file. The only site contacted is `api.chess.com`.
 
+## Two looks
+
+Settings > Look switches between Calm green (`src/green.js`, `src/green.css`) and Colour cards (`src/cards.js`, `src/style.css`). The git tag `colour-cards` is the app before the green look was added.
+
 ## Change it
 
     npm install

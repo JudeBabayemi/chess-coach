@@ -12,13 +12,13 @@ const out = await build({
   } }],
 });
 const cg = 'node_modules/@lichess-org/chessground/assets/chessground.';
-const font = readFileSync('node_modules/@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2').toString('base64');
-const face = `@font-face{font-family:"Host Grotesk";font-weight:300 800;font-display:block;src:url(data:font/woff2;base64,${font}) format("woff2")}`;
-const css = face + ['base', 'brown', 'cburnett'].map((n) => readFileSync(`${cg}${n}.css`, 'utf8')).join('\n') + readFileSync('src/style.css', 'utf8');
+const embed = (name, file) => `@font-face{font-family:"${name}";font-weight:100 900;font-display:block;src:url(data:font/woff2;base64,${readFileSync(`node_modules/@fontsource-variable/${file}-latin-wght-normal.woff2`).toString('base64')}) format("woff2")}`;
+const face = embed('Host Grotesk', 'host-grotesk/files/host-grotesk') + embed('Inter', 'inter/files/inter');
+const css = face + ['base', 'brown', 'cburnett'].map((n) => readFileSync(`${cg}${n}.css`, 'utf8')).join('\n') + readFileSync('src/style.css', 'utf8') + readFileSync('src/green.css', 'utf8');
 mkdirSync('dist', { recursive: true });
 const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chess Coach</title>
-<!-- GPL-3.0. Includes Stockfish.js, chessground (GPL-3.0) and chess.js (BSD-2-Clause), Host Grotesk (OFL-1.1). Source: see the chess-coach project. -->
+<!-- GPL-3.0. Includes Stockfish.js, chessground (GPL-3.0) and chess.js (BSD-2-Clause), Host Grotesk and Inter (OFL-1.1). Source: see the chess-coach project. -->
 <style>${css}</style></head><body><div id="app"></div><noscript>Chess Coach needs JavaScript.</noscript>
 <script>${out.outputFiles[0].text}</script></body></html>`;
 writeFileSync('dist/chess-coach.html', html);
