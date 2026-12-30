@@ -5,6 +5,8 @@ import { importGames, monthLinks } from './chesscom.js';
 import { fromPgnFile, replay } from './games.js';
 import { judgeGame, winChance, moveAccuracy } from './judge.js';
 import { Branch } from './branch.js';
+import { Cloud, mergeGames } from './cloud.js';
+import { CLOUD_URL, CLOUD_KEY } from './cloud-config.js';
 import { analyseAll, sharedEngine, spawnEngine } from './pool.js';
 import { AREAS, clockUse, LIVE, inClass, nextToAnalyse, MIN_GAMES, weaknesses, openings, summary, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
 import { lineChart, bindChart } from './charts.js';
@@ -22,7 +24,18 @@ const CLASSES = ['live', 'rapid', 'blitz', 'bullet', 'daily'];
 
 const className = (c) => (c === 'live' ? 'All live' : c[0].toUpperCase() + c.slice(1));
 const S = { profile: null, games: [], plans: {}, drills: {}, job: null, note: null, busy: null, limit: 40 };
-const save = (k) => db.set(k, S[k]);
+const cloud = CLOUD_URL ? new Cloud({ url: CLOUD_URL, key: CLOUD_KEY, kv: db, read: () => S, apply: received, onChange: () => cloudCard() }) : null;
+const save = async (k) => { await db.set(k, S[k]); cloud?.touch(); };
+/** Something another device saved. */
+async function received({ games, progress }) {
+  if (games) { const c = mergeGames(S.games, games); if (c.length) await db.putGames(c); S.arrived ||= c.length > 0; }
+  if (progress) {
+    S.profile = { timeClass: 'live', ...S.profile, ...progress.profile }; S.plans = progress.plans; S.drills = progress.drills;
+    if (!S.profile.gone) delete S.profile.gone;
+    for (const k of ['profile', 'plans', 'drills']) await db.set(k, S[k]);
+    S.arrived = true;
+  }
+}
 const current = () => S.games.filter((g) => inClass(g, S.profile.timeClass));
 const ordered = (l) => [...l].sort((a, b) => b.endTime - a.endTime);
 const route = () => { const [name, ...rest] = location.hash.slice(1).split('/'); return { name: name || 'overview', arg: decodeURIComponent(rest.join('/')) }; };
@@ -42,7 +55,7 @@ const GLYPH = { blunder: '??', mistake: '?', inaccuracy: '?!' };
 async function addGames(list) {
   const have = new Set(S.games.map((g) => g.id));
   const fresh = list.filter((g) => !have.has(g.id) && have.add(g.id));
-  if (fresh.length) { await db.putGames(fresh); S.games.push(...fresh); }
+  if (fresh.length) { await db.putGames(fresh); S.games.push(...fresh); cloud?.touch(); }
   return fresh.length;
 }
 async function sync(older = false) {
@@ -73,14 +86,14 @@ async function analyse(extra = 50) {
       nodes: DEPTH[S.profile.depth] || DEPTH.standard, signal: ctl.signal,
       onGame: async (g, evals) => {
         if (evals) { g.evals = evals; g.report = judgeGame(g, evals); } else g.broken = true;
-        await db.putGames([g]);
+        await db.putGames([g]); cloud?.touch(45000);
         S.job.done++; bar();
         const v = route().name;
         if (['overview', 'plan'].includes(v) && (S.job.done % 5 === 0 || S.job.done === MIN_GAMES)) render();
       },
     });
   } catch (e) { S.note = `Analysis stopped: ${e.message}`; S.bad = true; }
-  S.job = null;
+  S.job = null; cloud?.touch(1000);
   if (['practice', 'game', 'play'].includes(route().name)) bar(); else render();
 }
 async function start(form) {
@@ -145,9 +158,53 @@ const welcome = () => `<main class="welcome"><div id="status" role="status"></di
     <label>Hours a week to practise<input name="hours" type="number" min="1" max="40" step="0.5" value="3"></label></div>
     <button class="primary" ${S.busy ? 'disabled' : ''}>Get my games</button>
     <details ${S.blocked ? 'open' : ''}><summary>Use a game file instead</summary>${S.user ? links(S.user) : ''}<label>PGN files of games you played under that username<input type="file" name="pgn" accept=".pgn,text/plain" multiple></label></details>
-    <details><summary>Restore a backup</summary><label>Chess Coach backup file<input type="file" accept=".json,application/json" data-change="restore"></label></details>
-  </form></section></div>
-  <p class="fine foot-row">Analysis runs on this device, and your data stays in this browser. The app only contacts chess.com, to download your public games.</p></main>`;
+    <details><summary>Restore a backup file</summary><label>Chess Coach backup file<input type="file" accept=".json,application/json" data-change="restore"></label></details>
+  </form>${cloud && !cloud.session ? `<details class="signbox"><summary>Sign in to your online backup</summary>${signInForm()}</details>` : ''}</section></div>
+  <p class="fine foot-row">Analysis runs on this device, and your data stays in this browser${cloud ? ' unless you sign in to online backup. The app contacts chess.com to download your public games' : '. The app only contacts chess.com, to download your public games'}.</p></main>`;
+
+/* ---------- online backup ---------- */
+const when = (t) => { const d = new Date(t), today = new Date().toDateString() === d.toDateString(); return `${today ? 'today' : day(t)} at ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`; };
+const signInForm = () => `<form data-form="cloud" class="signin"><label>Email<input name="email" type="email" required autocomplete="username"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="ink">Sign in</button></form><p class="fine" data-cloud-error role="alert"></p>`;
+function cloudBody() {
+  const c = cloud, other = c.error?.kind === 'other';
+  if (!c.session) return `${c.error ? `<p><strong>${esc(c.error.message)}</strong></p>` : ''}<p>Sign in to save your games, plan and practice online, and pick up where you left off on another device.</p>${signInForm()}`;
+  return `<p><strong>${c.busy ? 'Backing up…' : c.error ? esc(c.error.message) : `Backed up ${when(c.last)}`}</strong></p><p class="cap">${c.error && c.last ? `Last backed up ${when(c.last)}. ` : ''}Signed in as ${esc(c.session.email)}. Changes are saved by themselves.</p>
+    <div class="row">${other ? `<button class="ink" data-act="cloudtheirs">Use the online copy here</button>` : `<button class="ink" data-act="cloudnow" ${c.busy ? 'disabled' : ''}>Back up now</button><button data-act="cloudold">Older copies</button>`}<button data-act="cloudout">Sign out</button></div><div id="older" class="row"></div>`;
+}
+function cloudCard() {
+  const el = $('#cloud'), typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName);
+  if (S.arrived && !cloud.busy) { S.arrived = false; if (!typing && !['practice', 'game', 'play'].includes(route().name)) { render(); return; } }
+  if (el && !el.contains(document.activeElement?.closest?.('input'))) el.innerHTML = cloudBody();
+  if (cloud.error && ['signin', 'other'].includes(cloud.error.kind) && !el && !cloud.busy) { S.note = `${cloud.error.message} Open Settings.`; S.bad = true; bar(); }
+}
+async function cloudSignIn(form) {
+  const b = form.querySelector('button'), out = form.parentElement.querySelector('[data-cloud-error]'); b.disabled = true; out.textContent = 'Signing in…';
+  try {
+    await cloud.signIn(form.email.value.trim(), form.password.value);
+    out.textContent = 'Getting your backup…'; document.activeElement?.blur(); await cloud.sync();
+    S.note = cloud.error ? cloud.error.message : S.profile ? null : 'Signed in. Nothing is backed up yet, so start with your username.'; S.bad = !!cloud.error; S.arrived = false; render();
+  } catch (e) { b.disabled = false; out.textContent = e.message; }
+}
+async function useCloudCopy() {
+  if (!confirm('Replace everything on this device with your online copy?')) return;
+  S.job?.ctl.abort(); await db.clear(); Object.assign(S, { profile: null, games: [], plans: {}, drills: {} }); await cloud.forget(); await cloud.sync(); render();
+}
+async function olderCopies() {
+  const el = $('#older'); el.textContent = 'Looking…';
+  try {
+    const l = await cloud.history();
+    el.innerHTML = l.length ? `<p class="cap" style="flex-basis:100%">Go back to an earlier plan and practice record. Your games are not affected.</p>${l.map((h) => `<button data-older="${h.id}">${when(h.saved_at)}</button>`).join('')}` : '<p class="cap">None yet. One is kept for each day you make changes, up to ten.</p>';
+  } catch (e) { el.textContent = e.message; }
+}
+async function goBackTo(id, label) {
+  if (!confirm(`Replace your plan and practice record with the copy from ${label}?`)) return;
+  try {
+    const d = await cloud.older(id);
+    S.plans = d.plans; S.drills = d.drills; S.profile.epoch = Date.now(); delete S.profile.gone;
+    for (const k of ['profile', 'plans', 'drills']) await save(k);
+    S.note = `Went back to the copy from ${label}.`; S.bad = false; render(); cloud.sync();
+  } catch (e) { $('#older').textContent = e.message; }
+}
 
 function needMore(what) {
   const g = current(), a = g.filter((x) => x.report).length;
@@ -284,7 +341,8 @@ const settings = () => `<h1 class="sr">Settings</h1><div class="bento">
   ${card('lime w6', 'Account', 'On chess.com', `<p class="mega push">${esc(S.profile.user)}</p><p class="say">${plural(S.games.length, 'game')} saved in this browser</p>`)}
   ${card('dark w6', 'Analysis strength', 'For games analysed from now on', `<label class="push"><span class="sr">Strength</span><select data-change="depth">${[['quick', 'Quick: finds the big mistakes'], ['standard', 'Standard'], ['deep', 'Deep: several times slower']].map(([k, n]) => `<option value="${k}" ${k === S.profile.depth ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`)}
   ${card('dark w12', 'Look', 'Switch any time. Your data stays the same.', `<div class="looks">${[['green', 'Calm green', ['#e0dcdd', ['#fff', '#003e20', '#09b35d']]], ['colour', 'Colour cards', ['#000', ['#cdff57', '#fb783c', '#a391ff']]]].map(([k, n, [bg, c]]) => `<button data-look-pick="${k}" aria-pressed="${look() === k}"><span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>${n}</button>`).join('')}</div>${look() === 'green' ? `<div class="looks" role="group" aria-label="Light or dark">${[['device', 'Match device', 'linear-gradient(90deg,#e0dcdd 50%,#0c0f0e 50%)', ['#fff', '#09b35d', '#28ad6b', '#303834']], ['light', 'Light', '#e0dcdd', ['#fff', '#003e20', '#09b35d']], ['dark', 'Dark', '#0c0f0e', ['#303834', '#cdf1dc', '#28ad6b']]].map(([k, n, bg, c]) => `<button data-theme="${k}" aria-pressed="${(S.profile.theme || 'device') === k}"><span class="sw" style="background:${bg}">${c.map((x) => `<i style="background:${x}"></i>`).join('')}</span>${n}</button>`).join('')}</div>` : '<p class="cap">Colour cards is always dark.</p>'}`)}
-  ${card('white w6', 'Backup', 'Clearing your browser data deletes everything here', `<div class="push"><button class="ink" data-act="backup">Save a backup</button><label>Restore a backup<input type="file" accept=".json,application/json" data-change="restore"></label></div>`)}
+  ${cloud ? card('white w12', 'Online backup', 'Keeps your phone and computer in step', `<div id="cloud">${cloudBody()}</div>`) : ''}
+  ${card('white w6', cloud ? 'Backup file' : 'Backup', cloud ? 'An extra copy that you keep yourself' : 'Clearing your browser data deletes everything here', `<div class="push"><button class="ink" data-act="backup">Save a backup</button><label>Restore a backup<input type="file" accept=".json,application/json" data-change="restore"></label></div>`)}
   ${card('white w6', 'Add games from a file', 'Only needed if syncing does not work', `<div class="push">${links(S.profile.user)}<label>PGN files<input type="file" multiple accept=".pgn,text/plain" data-change="pgn"></label></div>`)}
   ${card('dark w12', 'Start over', 'Deletes games, analysis and plans from this browser', '', '<button class="danger" data-act="reset">Delete all saved data</button>')}</div>`;
 
@@ -502,13 +560,15 @@ function render() {
 const ACT = {
   sync: () => sync(), older: () => sync(true), analyse: () => analyse(), stop: () => S.job?.ctl.abort(), dismiss: () => { S.note = null; S.bad = false; bar(); },
   startplan: async () => { S.plans[S.profile.timeClass] = { ...buildPlan(current(), { hours: S.profile.hours, timeClass: S.profile.timeClass }), ticks: {} }; await save('plans'); render(); scrollTo(0, 0); },
-  newplan: async () => { if (confirm('Replace this plan? Its ticks and starting numbers will be lost.')) { delete S.plans[S.profile.timeClass]; await save('plans'); render(); scrollTo(0, 0); } },
+  newplan: async () => { if (confirm('Replace this plan? Its ticks and starting numbers will be lost.')) { delete S.plans[S.profile.timeClass]; (S.profile.gone ||= {})[S.profile.timeClass] = Date.now(); await save('profile'); await save('plans'); render(); scrollTo(0, 0); } },
+  cloudnow: () => cloud.sync(), cloudout: () => cloud.signOut(), cloudold: olderCopies, cloudtheirs: useCloudCopy,
   showmore: () => { S.limit += 40; render(); }, next: () => practice(route().arg), reveal: () => S.reveal(),
   backup: () => download(`chess-coach-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'chess-coach', profile: S.profile, games: S.games, plans: S.plans, drills: S.drills })),
-  reset: async () => { if (confirm('Delete all games, analysis and plans saved in this browser?')) { S.job?.ctl.abort(); await db.clear(); location.hash = ''; location.reload(); } },
+  reset: async () => { if (confirm(`Delete all games, analysis and plans saved in this browser?${cloud?.session ? ' Your online copy stays, and you will be signed out here.' : ''}`)) { S.job?.ctl.abort(); await db.clear(); location.hash = ''; location.reload(); } },
 };
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.older) { goBackTo(b.dataset.older, b.textContent); return; }
   if (b.dataset.lookPick) { S.profile.look = b.dataset.lookPick; save('profile'); render(); $(`[data-look-pick=${S.profile.look}]`)?.focus(); return; }
   if (b.dataset.theme) { S.profile.theme = b.dataset.theme; save('profile'); render(); $(`[data-theme=${S.profile.theme}]`)?.focus(); return; }
   if (b.dataset.act) ACT[b.dataset.act](); else if (b.dataset.step) S.step?.(b.dataset.step); else if (b.dataset.ply) S.jump?.(Number(b.dataset.ply));
@@ -516,14 +576,15 @@ document.addEventListener('click', (e) => {
 document.addEventListener('submit', (e) => {
   e.preventDefault();
   if (e.target.dataset.form === 'start') { S.bad = false; start(e.target); }
+  if (e.target.dataset.form === 'cloud') cloudSignIn(e.target);
   if (e.target.dataset.form === 'san') { S.typed(e.target.san.value); e.target.reset(); }
 });
 document.addEventListener('change', async (e) => {
   const t = e.target, k = t.dataset.change;
-  if (t.dataset.tick) { const p = S.plans[S.profile.timeClass], w = Math.floor((Date.now() - p.created) / 6048e5); ((p.ticks ||= {})[w] ||= {})[t.dataset.tick] = t.checked; await save('plans'); const id = t.id; render(); $(`#${id}`)?.focus(); return; }
+  if (t.dataset.tick) { const p = S.plans[S.profile.timeClass], w = Math.floor((Date.now() - p.created) / 6048e5); ((p.ticks ||= {})[w] ||= {})[t.dataset.tick] = t.checked; (p.tickAt ||= {})[`${w}|${t.dataset.tick}`] = Date.now(); await save('plans'); const id = t.id; render(); $(`#${id}`)?.focus(); return; }
   if (k === 'timeClass') { S.profile.timeClass = t.value; await save('profile'); if (['game', 'practice', 'play'].includes(route().name) && location.hash !== '#overview') go('overview'); else render(); }
-  if (k === 'hours') { S.profile.hours = Math.max(1, Math.min(40, Number(t.value) || 3)); await save('profile'); render(); }
-  if (k === 'depth') { S.profile.depth = t.value; await save('profile'); }
+  if (k === 'hours') { S.profile.hours = Math.max(1, Math.min(40, Number(t.value) || 3)); S.profile.edited = Date.now(); await save('profile'); render(); }
+  if (k === 'depth') { S.profile.depth = t.value; S.profile.edited = Date.now(); await save('profile'); }
   if (k === 'foe') S.setFoe?.(t.value);
   if (k === 'area') go(t.value ? `practice/${t.value}` : 'practice');
   if (k === 'pgn' && t.files[0]) { S.bad = false; loadPgn([...t.files]); }
@@ -534,6 +595,7 @@ document.addEventListener('change', async (e) => {
       if (S.games.length && !confirm('Replace everything saved here with this backup?')) return;
       S.job?.ctl.abort(); await db.clear(); await db.putGames(d.games);
       Object.assign(S, { profile: d.profile, games: d.games, plans: d.plans || {}, drills: d.drills || {}, note: 'Backup restored.', bad: false });
+      if (cloud?.session) { S.profile.epoch = Date.now(); await cloud.forget(); }
       await save('profile'); await save('plans'); await save('drills'); render();
     } catch { S.note = 'That file is not a Chess Coach backup.'; S.bad = true; bar(); }
   }
@@ -549,5 +611,11 @@ addEventListener('hashchange', () => { S.note = null; S.bad = false; render(); s
   try {
     [S.profile, S.games, S.plans, S.drills] = [await db.get('profile'), await db.allGames(), (await db.get('plans')) || {}, (await db.get('drills')) || {}];
   } catch { S.note = 'This browser is blocking storage, so nothing will be saved. Try a normal window instead of a private one.'; S.bad = true; }
-  render();
+  if (cloud) await cloud.open().catch(() => {});
+  render(); cloud?.sync();
 })();
+addEventListener('online', () => cloud?.sync());
+document.addEventListener('visibilitychange', () => {
+  if (!cloud?.session) return;
+  if (document.hidden ? cloud.timer : Date.now() - cloud.last > 6e4) cloud.sync();
+});

@@ -12,6 +12,16 @@ Everything is stored in that browser. Use Settings > Save a backup before cleari
 
 Settings > Look switches between Calm green (`src/green.js`, `src/green.css`) and Colour cards (`src/cards.js`, `src/style.css`). Calm green can be light, dark or match the device; its colours are named at the top of `src/green.css`. Commit `e9c396c` is the app before the green look was added.
 
+## Online backup
+
+Optional, and off until `src/cloud-config.js` names a Supabase project. To set one up:
+
+1. Run `supabase/setup.sql` in the project's SQL Editor.
+2. Add a user under Authentication, with an email and password, and turn off new sign-ups.
+3. Put the project URL and publishable key in `src/cloud-config.js`, then run `npm run build`. Never use a secret key.
+
+Each user can only reach their own rows. Changes from two devices are merged (`src/cloud.js`).
+
 ## Change it
 
     npm install

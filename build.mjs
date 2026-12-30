@@ -6,6 +6,7 @@ const wasm = readFileSync(`${sf}.wasm`).toString('base64');
 const worker = `const __w=Uint8Array.from(atob("${wasm}"),c=>c.charCodeAt(0));self.fetch=async()=>new Response(__w,{headers:{"Content-Type":"application/wasm"}});\n${readFileSync(`${sf}.js`, 'utf8')}`;
 const out = await build({
   entryPoints: ['src/app.js'], bundle: true, minify: true, write: false, format: 'iife', target: 'es2022', charset: 'utf8',
+  define: { 'process.env.CLOUD_URL': JSON.stringify(process.env.CLOUD_URL || ''), 'process.env.CLOUD_KEY': JSON.stringify(process.env.CLOUD_KEY || '') },
   plugins: [{ name: 'stockfish', setup(b) {
     b.onResolve({ filter: /^virtual:stockfish-worker$/ }, (a) => ({ path: a.path, namespace: 'sf' }));
     b.onLoad({ filter: /.*/, namespace: 'sf' }, () => ({ contents: worker, loader: 'text' }));
@@ -22,5 +23,6 @@ const html = `<!doctype html>
 <script>(()=>{let s=['green','device'];try{s=(localStorage.getItem('chess-coach-look')||'green device').split(' ')}catch{}const d=document.documentElement.dataset;d.look=s[0];d.mode=s[0]!=='green'||s[1]==='dark'||(s[1]==='device'&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light'})()</script>
 <style>${css}</style></head><body><div id="app"></div><noscript>Chess Coach needs JavaScript.</noscript>
 <script>${out.outputFiles[0].text}</script></body></html>`;
-writeFileSync('dist/chess-coach.html', html);
-console.log(`dist/chess-coach.html ${(html.length / 1e6).toFixed(1)} MB`);
+const file = process.env.OUT || 'dist/chess-coach.html';
+writeFileSync(file, html);
+console.log(`${file} ${(html.length / 1e6).toFixed(1)} MB`);

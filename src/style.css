@@ -88,3 +88,4 @@ input[type=file]{padding:7px 8px;cursor:pointer}input[type=file]::file-selector-
 @media(max-width:640px){.split div{grid-template-columns:92px 1fr}.tasks li{align-items:flex-start}.mins{order:3;margin:10px 0 0 42px}.tasks .button{order:4;margin-left:auto}.wide{display:none}}
 .typed{display:flex;gap:10px;align-items:flex-end;flex:1 1 200px}.typed label{flex:1;min-width:0}.first>label{flex:1 1 200px}.reply{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}.note .pill{font-size:1rem;letter-spacing:0;vertical-align:middle;margin-left:6px;background:#e3e3e3;color:#1b1b1b}.note .pill.up{background:var(--lime);color:#1b1b1b}.note .pill.down{background:var(--orange);color:#1b1b1b}.note h3+p.swing{margin-top:0}.note h3:not(:first-child){margin-top:18px}
 [hidden]{display:none!important}
+.signin{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:14px}.signin label{flex:1 1 180px}.signbox{margin-top:16px}[data-cloud-error]{margin-top:8px}

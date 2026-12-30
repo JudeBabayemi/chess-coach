@@ -8,6 +8,7 @@ import { weaknesses, buildPlan, planProgress, schedule, isDue, puzzles, openings
 import { Uci, evaluateGame } from '../src/uci.js';
 import { change, clockCurve, lossParts, bubbles } from '../src/green.js';
 import { Branch } from '../src/branch.js';
+import { mergeProgress, mergeGames, pieceOf, pack, unpack } from '../src/cloud.js';
 import { importGames } from '../src/chesscom.js';
 
 export async function nodeEngine() {
@@ -176,4 +177,23 @@ test('branch: play, review, take back, and endings', async () => {
     assert.equal(d.over().by, 'Same position three times'); assert.equal((await d.judge()).cp, 0);
     assert.match(await e.u.bestMove('6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1', 5000), /^a1a8/);
   } finally { e.stop(); }
+});
+test('two devices merge the same way round', () => {
+  const base = { created: 100, ticks: { 0: { a: true } }, tickAt: { '0|a': 5 } };
+  const a = { profile: { user: 'x', hours: 3, edited: 1, synced: 5, more: true, months: { m1: true } }, plans: { live: base }, drills: { p: { box: 2, last: 10 }, q: { box: 1, last: 3 } } };
+  const b = { profile: { user: 'x', hours: 7, edited: 9, synced: 2, more: false, months: { m2: true }, gone: { rapid: 50 } }, plans: { live: { created: 100, ticks: { 0: { a: false, b: true } }, tickAt: { '0|a': 9, '0|b': 6 } }, rapid: { created: 40 } }, drills: { p: { box: 0, last: 20 } } };
+  const m = mergeProgress(a, b);
+  assert.deepEqual(JSON.parse(JSON.stringify(m)), JSON.parse(JSON.stringify(mergeProgress(b, a))));
+  assert.equal(m.profile.hours, 7); assert.equal(m.profile.more, true); assert.deepEqual(m.profile.months, { m1: true, m2: true });
+  assert.deepEqual(m.plans.live.ticks[0], { a: false, b: true }); assert.equal(m.plans.rapid, undefined);
+  assert.equal(m.drills.p.last, 20); assert.equal(m.drills.q.last, 3);
+  const old = { ...a, profile: { ...a.profile, epoch: 99 }, drills: {} };
+  assert.deepEqual(mergeProgress(old, b).drills, {}); assert.deepEqual(mergeProgress(b, old).drills, {});
+});
+test('games merge without losing analysis', async () => {
+  const mk = (id, x) => ({ id, endTime: Date.UTC(2026, 11, 9), ...x });
+  const l = [mk('1'), mk('2', { evals: [{ cp: 1 }], report: 'r' }), mk('3', { broken: true })];
+  const c = mergeGames(l, [mk('1', { evals: [{ cp: 5 }], report: 's' }), mk('2'), mk('3'), mk('4')]);
+  assert.deepEqual(c.map((g) => g.id), ['1', '4']); assert.equal(l[0].report, 's'); assert.equal(l[1].report, 'r'); assert.equal(l.length, 4);
+  assert.equal(pieceOf(l[0]), 'games-2026-12-1'); assert.deepEqual(await unpack(await pack({ é: '♞' })), { é: '♞' });
 });
