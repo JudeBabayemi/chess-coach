@@ -10,7 +10,7 @@ Everything is stored in that browser. Use Settings > Save a backup before cleari
 
 ## Two looks
 
-Settings > Look switches between Calm green (`src/green.js`, `src/green.css`) and Colour cards (`src/cards.js`, `src/style.css`). The git tag `colour-cards` is the app before the green look was added.
+Settings > Look switches between Calm green (`src/green.js`, `src/green.css`) and Colour cards (`src/cards.js`, `src/style.css`). Commit `e9c396c` is the app before the green look was added.
 
 ## Change it
 
