@@ -21,6 +21,7 @@ Settings > Look switches between Calm green (`src/green.js`, `src/green.css`) an
 - `src/chesscom.js`, `src/games.js`: import from the API or a PGN file
 - `src/uci.js`, `src/pool.js`: Stockfish in background workers
 - `src/judge.js`: what each move cost, and why
+- `src/branch.js`: playing on from any point in a game
 - `src/insights.js`: weaknesses, plan, progress, practice schedule
 - `src/app.js`, `src/cards.js`, `src/charts.js`, `src/style.css`: the interface
 

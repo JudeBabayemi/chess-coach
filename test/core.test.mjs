@@ -7,6 +7,7 @@ import { winChance, materialSwing, judgeGame } from '../src/judge.js';
 import { weaknesses, buildPlan, planProgress, schedule, isDue, puzzles, openings, nextToAnalyse, clockUse } from '../src/insights.js';
 import { Uci, evaluateGame } from '../src/uci.js';
 import { change, clockCurve, lossParts, bubbles } from '../src/green.js';
+import { Branch } from '../src/branch.js';
 import { importGames } from '../src/chesscom.js';
 
 export async function nodeEngine() {
@@ -155,4 +156,24 @@ test('green look numbers', () => {
   assert.deepEqual(c, [{ move: 5, n: 10, mine: 80, theirs: 40 }]);
   assert.deepEqual(lossParts([{ result: 'loss', how: 'timeout' }, { result: 'loss', how: 'timeout' }, { result: 'loss', how: 'abandoned' }, { result: 'win', how: 'timeout' }]), [{ name: 'Out of time', v: 2 }, { name: 'Other', v: 1 }]);
   assert.equal((bubbles([{ name: 'a', v: 9, text: '9' }, { name: 'b', v: 1, text: '1' }]).match(/<circle/g) || []).length, 2);
+});
+test('branch: play, review, take back, and endings', async () => {
+  const e = await nodeEngine();
+  try {
+    // White can mate with Ra8; Ra7 lets it slip.
+    const b = new Branch('6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 30', 'white', (f) => e.u.evaluate(f, 30000));
+    b.push('Ra7'); const slip = await b.review(0);
+    assert.equal(b.line[0].no, 30); assert.equal(slip.better[0], 'a1a8'); assert.notEqual(slip.grade, 'best');
+    b.push('h6'); await b.review(1); assert.equal(b.turn(), 'white');
+    b.takeBack(); assert.equal(b.cur, 0); assert.equal(b.line.length, 0);
+    b.push({ from: 'a1', to: 'a8', promotion: 'q' }); const ok = await b.review(0);
+    assert.equal(ok.grade, 'best'); assert.equal(ok.after, 100); assert.deepEqual(b.over(), { by: 'Checkmate', winner: 'white' }); assert.ok(b.accuracy() > 99);
+    b.cur = 0; assert.equal(b.over(), null); assert.throws(() => b.push('Ke5')); assert.equal(b.line.length, 1);
+    b.push('h3'); assert.equal(b.line.length, 1);
+    // Shuffling back and forth is a draw by repetition.
+    const d = new Branch('6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1', 'white', (f) => e.u.evaluate(f, 1000));
+    for (const m of ['Kf1', 'Kf8', 'Kg1', 'Kg8', 'Kf1', 'Kf8', 'Kg1', 'Kg8']) d.push(m);
+    assert.equal(d.over().by, 'Same position three times'); assert.equal((await d.judge()).cp, 0);
+    assert.match(await e.u.bestMove('6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1', 5000), /^a1a8/);
+  } finally { e.stop(); }
 });

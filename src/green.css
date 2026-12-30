@@ -62,3 +62,4 @@
 @media(max-width:640px){[data-look=green] .bento{gap:12px}[data-look=green] .g-stat{grid-column:1/-1}.stat{min-height:0}.leakrow{grid-template-columns:minmax(0,1fr)}.bubbles{max-height:210px}.paired{height:240px;padding-left:42px;gap:2px}.axis span:after{left:40px}.pg i{width:13px}.pg>div{gap:3px}.pg span{font-size:.78rem}[data-look=green] .card{padding:16px!important}}
 .accs{margin-top:16px}.accrow{display:grid;grid-template-columns:1fr auto;gap:3px 10px;padding:9px 0}[data-look=green] .accrow .gt{grid-column:1/-1}.accrow small{color:var(--ink2);grid-column:1/-1}.g-side.stack .card{width:100%}
 @media(min-width:1181px){.g-main>.bento{height:100%;grid-template-rows:auto auto 1fr}.g-main .paired{height:auto;flex:1;min-height:290px}}
+[data-look=green] .note .pill{background:#e7e8e6}[data-look=green] .note .pill.up{background:#46d90a;color:#062b00}[data-look=green] .note .pill.down{background:#d40000;color:#fff}

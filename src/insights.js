@@ -49,7 +49,7 @@ export const AREAS = {
     name: 'Converting winning positions', unit: 'slips when winning',
     what: 'Ground given up from clearly winning positions, in games you did not win.',
     habit: 'When winning, trade pieces and stop counterplay before going for more.',
-    study: ['Win it again', 'Pick a winning position you let slip and play it out against an engine until you win it twice in a row.'],
+    study: ['Win it again', 'Open a winning position you let slip, choose Play it out, and beat the computer from there twice in a row.'],
     puzzles: true,
   },
   clock: {

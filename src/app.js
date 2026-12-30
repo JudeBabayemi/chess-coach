@@ -4,7 +4,8 @@ import * as db from './db.js';
 import { importGames, monthLinks } from './chesscom.js';
 import { fromPgnFile, replay } from './games.js';
 import { judgeGame, winChance, moveAccuracy } from './judge.js';
-import { analyseAll, sharedEngine } from './pool.js';
+import { Branch } from './branch.js';
+import { analyseAll, sharedEngine, spawnEngine } from './pool.js';
 import { AREAS, clockUse, LIVE, inClass, nextToAnalyse, MIN_GAMES, weaknesses, openings, summary, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
 import { lineChart, bindChart } from './charts.js';
 import { ICON, SHADES, pie, bubbles, paired, clockCurve, change, lossParts } from './green.js';
@@ -80,7 +81,7 @@ async function analyse(extra = 50) {
     });
   } catch (e) { S.note = `Analysis stopped: ${e.message}`; S.bad = true; }
   S.job = null;
-  if (route().name === 'practice' || route().name === 'game') bar(); else render();
+  if (['practice', 'game', 'play'].includes(route().name)) bar(); else render();
 }
 async function start(form) {
   const f = new FormData(form);
@@ -293,18 +294,22 @@ function showGame(arg) {
   $('main').innerHTML = `<div class="pagehead"><a href="#games">Back to games</a><h1>${esc(g.white)} against ${esc(g.black)}</h1>
     <p>${g.result[0].toUpperCase() + g.result.slice(1)} as ${g.color === 'white' ? 'White' : 'Black'}, ${esc(g.opening)}, ${day(g.endTime)}${/^https:\/\//.test(g.url || '') ? `. <a href="${esc(g.url)}" target="_blank" rel="noopener">Open on chess.com</a>` : ''}</p></div>
     <div class="review"><div class="card dark"><div class="board"></div><div class="row center"><button data-step="-9999">Start</button><button data-step="-1">Back</button><button data-step="1">Next</button><button data-step="miss">Next mistake</button></div></div>
-    <div class="stack"><section class="card white grow"><div class="note" aria-live="polite"></div></section><section class="card dark"><h2 class="sr">Moves</h2><div class="moves">${rep.moves.map((m, i) => `${i % 2 ? '' : `<span class="num">${i / 2 + 1}.</span>`}<button data-ply="${i + 1}" class="${m.grade || ''}">${m.san}${m.grade ? ` ${GLYPH[m.grade]}` : ''}</button>`).join('')}</div><p class="cap foot">?? blunder, ? mistake, ?! inaccuracy. Arrow keys step through.</p></section>
+    <div class="stack"><section class="card white grow"><div class="note" aria-live="polite"></div></section><section class="card dark"><h2 class="sr">Moves</h2><div class="moves">${rep.moves.map((m, i) => `${i % 2 ? '' : `<span class="num">${i / 2 + 1}.</span>`}<button data-ply="${i + 1}" class="${m.grade || ''}">${m.san}${m.grade ? ` ${GLYPH[m.grade]}` : ''}</button>`).join('')}</div><p class="cap foot">?? blunder, ? mistake, ?! inaccuracy. Arrow keys step through. Move a piece at any point to start your own branch.</p></section>
     <section class="card dark"><h2>Your winning chances</h2><p class="cap">Select a point to jump there</p>${lineChart({ id: 'eval', points, min: 0, max: 100, ticks: [0, 50, 100], label: 'Your winning chances through the game', height: 200, wide: 560, fmt: (v) => `${v}%`, area: true, endLabel: false })}</section></div></div>`;
-  mount($('.board'), { orientation: g.color, viewOnly: true, fen: fens[0] });
+  mount($('.board'), { orientation: g.color, fen: fens[0], drawable: { enabled: true } });
   const show = () => {
     at = Math.max(0, Math.min(moves.length, at));
     const m = rep.moves[at - 1], last = moves[at - 1], best = m && g.evals[at - 1].pv;
     const flag = m?.grade && best?.length;
-    ground.set({ fen: fens[at], lastMove: last ? [last.from, last.to] : undefined, check: new Chess(fens[at]).inCheck() });
+    const c = new Chess(fens[at]), side = c.turn() === 'w' ? 'white' : 'black', spot = (n) => `play/${encodeURIComponent(g.id)}|${n}`;
+    ground.set({ fen: fens[at], turnColor: side, lastMove: last ? [last.from, last.to] : undefined, check: c.inCheck(),
+      movable: { free: false, color: side, dests: dests(c), events: { after: (x, y) => { S.firstMove = { from: x, to: y, promotion: 'q' }; go(spot(at)); } } } });
+    const retry = m?.mine && m.grade;
     ground.setAutoShapes(flag ? [{ orig: best[0].slice(0, 2), dest: best[0].slice(2, 4), brush: 'green' }] : []);
     $('.note').innerHTML = !m ? '<h3>Starting position</h3><p>Select Next mistake to jump to the first turning point.</p>' : `<h3>${Math.ceil(at / 2)}${at % 2 ? '.' : '...'} ${m.san}${m.grade ? `, ${m.grade === 'inaccuracy' ? 'an' : 'a'} ${m.grade}` : ''}</h3>
       <p class="swing">${pct(m.before)} → ${pct(m.after)}</p><p>${m.mine ? 'Your' : "Your opponent's"} winning chances${m.spent !== undefined ? `, after ${Math.round(m.spent)}s of thought` : ''}</p>
       ${flag ? `<p><strong>Better:</strong> ${sanLine(fens[at - 1], best)}</p>` : ''}${m.mine && m.reason && g.evals[at].pv.length ? `<p><strong>What it allowed:</strong> ${sanLine(fens[at], g.evals[at].pv)}</p>` : ''}`;
+    if (!c.isGameOver() || retry) $('.note').insertAdjacentHTML('beforeend', `<p class="row"><a class="button primary" href="#${spot(retry ? at - 1 : at)}">${retry ? 'Try a better move' : 'Play from here'}</a></p>`);
     document.querySelectorAll('.moves [aria-current]').forEach((b) => b.removeAttribute('aria-current'));
     const b = $(`.moves [data-ply="${at}"]`); b?.setAttribute('aria-current', 'true');
     const box = $('.moves'); if (b) box.scrollTop = b.offsetTop - box.offsetTop - box.clientHeight / 2;
@@ -316,6 +321,110 @@ function showGame(arg) {
   S.jump = (p) => { at = p; show(); };
   bindChart($('main'), 'eval', points, (i) => { at = i; show(); });
   show();
+}
+
+/* ---------- play from here ---------- */
+const splitArg = (arg) => {
+  const cut = arg.lastIndexOf('|'), n = cut > 0 && /^\d+$/.test(arg.slice(cut + 1)) ? Number(arg.slice(cut + 1)) : null;
+  return n === null ? [S.games.find((x) => x.id === arg), 0] : [S.games.find((x) => x.id === arg.slice(0, cut)), n];
+};
+let easier;
+const easierEngine = () => (easier ||= spawnEngine().then((e) => { e.post('setoption name UCI_LimitStrength value true'); e.post('setoption name UCI_Elo value 1320'); return e; }).catch((e) => { easier = null; throw e; }));
+const GRADE = { best: ['✓', 'Best move'], excellent: ['✓', 'Excellent'], good: ['✓', 'Good'], inaccuracy: ['?!', 'Inaccuracy'], mistake: ['?', 'Mistake'], blunder: ['??', 'Blunder'] };
+
+function playFrom(arg) {
+  const [g, idx] = splitArg(arg);
+  if (!g) { $('main').innerHTML = '<section class="card dark empty"><h1>Game not found</h1><a class="button" href="#games">Back to games</a></section>'; return; }
+  const { moves, fens } = replay(g.pgn), start = fens[Math.min(idx, fens.length - 1)], real = moves[idx], first = S.firstMove;
+  S.firstMove = null;
+  // Coming back to the same point keeps the line; arriving with a new move starts again.
+  const b = !first && S.branch?.id === arg ? S.branch : Object.assign(new Branch(start, g.color, async (fen) => (await sharedEngine()).evaluate(fen, 250000)), { id: arg, foe: S.branch?.foe || 'best' });
+  S.branch = b;
+  const other = g.color === 'white' ? 'black' : 'white', mv = (n) => { const [, t, , , , no] = b.at(n).fen().split(' '); return `${no}${t === 'w' ? '.' : '...'}`; };
+  let token = 0, hint = false, thinking = false, error = '';
+  $('main').innerHTML = `<div class="pagehead"><a href="#game/${encodeURIComponent(g.id)}${idx ? `|${idx - 1}` : ''}">Back to the game</a><h1>Your branch from move ${fens[idx].split(' ')[5]}</h1>
+    <p>Against ${esc(g.opp)}, ${day(g.endTime)}. You are ${g.color === 'white' ? 'White' : 'Black'}.${real ? ` In the game, ${(idx % 2 ? 'black' : 'white') === g.color ? 'you' : 'they'} played ${real.san} here.` : ''}</p></div>
+    <div class="review"><div class="card dark"><div class="board"></div><div class="row center"><button data-step="-1">Back</button><button data-step="1">Next</button><button data-step="undo">Take back</button><button data-step="hint">Show best move</button></div></div>
+    <div class="stack"><section class="card white"><div class="note" aria-live="polite"></div></section>
+    <section class="card dark"><div class="row end first"><label>Your opponent<select data-change="foe">${[['best', 'Computer, best moves'], ['easier', 'Computer, easier'], ['me', 'I move both sides']].map(([k, n]) => `<option value="${k}" ${k === b.foe ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <form data-form="san" class="typed"><label>Type a move<input name="san" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Nf3"></label><button>Play</button></form></div>
+      <div class="moves branch"></div><p class="cap foot" id="branchacc"></p></section>
+    <section class="card dark" id="branchchart" hidden></section></div></div>`;
+  mount($('.board'), { orientation: g.color, drawable: { enabled: true } });
+  const alive = () => S.branch === b && $('.moves.branch') && S.playToken === mark;
+  const mark = S.playToken = {};
+
+  const describe = (i) => {
+    const m = b.line[i], r = m.review, you = m.color === b.you, who = you ? 'Your move' : b.foe === 'me' ? 'Their move' : 'Computer';
+    const no = `${m.no}${m.color === 'white' ? '.' : '...'}`;
+    if (!r) return `<h3>${no} ${m.san}</h3><p>${who}. Checking it…</p>`;
+    const bad = r.drop >= 5, line = bad && r.better.length ? sanLine(b.at(i).fen(), r.better) : '';
+    if (!you) return `<p class="reply"><strong>${who}: ${m.san}.</strong> ${bad ? `${GRADE[r.grade][1]}. There is something for you here.` : r.grade === 'best' ? 'The best reply.' : 'A sound reply.'}</p>`;
+    return `<h3>${no} ${m.san} <span class="pill ${bad ? (r.drop >= 10 ? 'down' : '') : 'up'}">${GRADE[r.grade].join(' ')}</span></h3><p class="swing">${pct(r.before)} → ${pct(r.after)}</p><p>Your winning chances</p>${line ? `<p><strong>Better:</strong> ${line}</p>` : ''}`;
+  };
+  const draw = () => {
+    if (!alive()) return;
+    const c = b.at(), turn = b.turn(), over = b.over(), n = b.cur, last = b.line[n - 1], e = b.known(), mine = turn === b.you, end = n === b.line.length;
+    const canMove = !over && (mine || b.foe === 'me');
+    ground.set({ fen: c.fen(), turnColor: turn, lastMove: last ? [last.uci.slice(0, 2), last.uci.slice(2, 4)] : undefined, check: c.inCheck(),
+      movable: { free: false, color: canMove ? turn : undefined, dests: canMove ? dests(c) : new Map(), events: { after: (x, y) => move({ from: x, to: y, promotion: 'q' }) } } });
+    const tell = !over && e?.pv.length && (hint || (b.foe === 'me' && !mine));
+    ground.setAutoShapes(tell ? [{ orig: e.pv[0].slice(0, 2), dest: e.pv[0].slice(2, 4), brush: 'green' }] : []);
+    let h = '';
+    if (over) {
+      const acc = b.accuracy(), yours = b.line.slice(0, n).filter((m) => m.color === b.you && m.review), count = (k) => yours.filter((m) => m.review.grade === k).length;
+      h += `<h3>${over.by}. ${over.winner ? (over.winner === b.you ? 'You win' : 'You lose') : "It's a draw"}</h3><p>${acc === null ? '' : `Your accuracy in this branch: ${acc.toFixed(0)}%, with ${plural(count('mistake'), 'mistake')} and ${plural(count('blunder'), 'blunder')}. `}The real game was a ${g.result}.</p>`;
+    }
+    if (last) {
+      const prev = b.line[n - 2];
+      if (last.color !== b.you && prev?.color === b.you) h += describe(n - 2);
+      h += describe(n - 1);
+    } else h += `<h3>${mine ? 'Your move' : 'Their move'}</h3><p>${mine ? 'Move a piece on the board. Every move gets reviewed, and you can take any of them back.' : b.foe === 'me' ? 'The arrow shows their best move. Play it, or try something else.' : 'The computer moves first here.'}</p>`;
+    if (!over && last && tell) h += `<p><strong>${mine ? 'Best move' : 'Their best reply'}:</strong> ${sanLine(c.fen(), e.pv, 4)}</p>`;
+    else if (!over && !last && tell) h += `<p><strong>Best line:</strong> ${sanLine(c.fen(), e.pv, 4)}</p>`;
+    if (hint && !e) h += '<p>Looking for the best move…</p>';
+    if (thinking && end) h += '<p class="cap">The computer is thinking…</p>';
+    if (error) h += `<p>${esc(error)}</p>`;
+    $('.note').innerHTML = h;
+    $('.moves.branch').innerHTML = b.line.length ? b.line.map((m, i) => `${m.color === 'white' || !i ? `<span class="num">${m.no}${m.color === 'white' ? '.' : '...'}</span>` : ''}<button data-ply="${i + 1}" class="${m.review?.drop >= 5 ? m.review.grade : ''}" ${i + 1 === n ? 'aria-current="true"' : ''}>${m.san}${m.review?.drop >= 5 ? ` ${GRADE[m.review.grade][0]}` : ''}</button>`).join('') : '<span class="muted">Your moves will appear here.</span>';
+    const acc = b.accuracy(); $('#branchacc').textContent = acc === null ? '' : `Your accuracy in this branch: ${acc.toFixed(0)}%`;
+    const evs = Array.from({ length: b.line.length + 1 }, (_, i) => b.known(i)), known = evs.findIndex((x) => !x), list = known < 0 ? evs : evs.slice(0, known), box = $('#branchchart');
+    box.hidden = list.length < 2;
+    if (list.length > 1) {
+      const pts = list.map((x, i) => ({ v: winChance(x, b.you), tip: `${i ? b.line[i - 1].san : 'Start'}: ${pct(winChance(x, b.you))}` }));
+      box.innerHTML = `<h2>Your winning chances</h2><p class="cap">Select a point to jump there</p>${lineChart({ id: 'branch', points: pts, min: 0, max: 100, ticks: [0, 50, 100], label: 'Your winning chances in this branch', height: 180, wide: 560, fmt: (v) => `${v}%`, area: true, endLabel: false })}`;
+      bindChart(box, 'branch', pts, (i) => S.jump(i));
+    }
+    $('[data-step=undo]').disabled = !n; $('[data-step=hint]').disabled = !!over;
+  };
+  const fail = () => { thinking = false; error = 'The chess engine stopped. Reload the page to continue.'; draw(); };
+  /** The computer's turn, if it has one. Any action by the player changes the token and cancels it. */
+  async function answer(t) {
+    if (b.foe === 'me' || b.turn() === b.you || b.over() || b.cur !== b.line.length) return;
+    thinking = true; draw();
+    const fen = b.at().fen(), wait = new Promise((ok) => setTimeout(ok, 500));
+    const u = b.foe === 'best' ? (await b.judge()).pv[0] : await (await easierEngine()).bestMove(fen, 60000);
+    await wait;
+    if (t !== token || !alive()) return;
+    thinking = false;
+    if (!u) return;
+    b.push({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); draw();
+    await b.review(b.cur - 1); draw();
+  }
+  async function move(m) {
+    const t = ++token; hint = false; thinking = false; error = '';
+    try { b.push(m); } catch { draw(); error = ''; $('.note').insertAdjacentHTML('afterbegin', '<p><strong>That move is not legal here.</strong> Use notation like Nf3 or e8=Q.</p>'); return; }
+    draw();
+    try { await b.review(b.cur - 1); draw(); if (t === token && alive()) await answer(t); } catch { if (alive()) fail(); }
+  }
+  const settle = () => { const t = ++token; thinking = false; draw(); b.judge().then(() => { draw(); if (t === token && alive()) return answer(t); }).catch(() => alive() && fail()); };
+  S.jump = (n) => { hint = false; b.cur = Math.max(0, Math.min(b.line.length, n)); settle(); };
+  S.step = (d) => {
+    if (d === 'undo') { hint = false; b.takeBack(); settle(); } else if (d === 'hint') { hint = true; settle(); } else S.jump(b.cur + Number(d));
+  };
+  S.typed = (s) => { if (b.foe === 'me' || b.turn() === b.you) move(s.trim()); };
+  S.setFoe = (k) => { b.foe = k; settle(); };
+  if (first) move(first); else settle();
 }
 
 function practice(area) {
@@ -339,7 +448,7 @@ function practice(area) {
   const finish = (h) => {
     over = true; ground.set({ movable: { dests: new Map(), color: undefined } });
     $('.note').innerHTML = `${h}<p><strong>Best line:</strong> ${sanLine(p.fen, p.best)}</p><p><strong>You played</strong> ${p.played}, which dropped your winning chances from ${pct(p.before)} to ${pct(p.before - p.drop)}.${p.reply.length ? ` It allowed ${sanLine(after(p.fen, p.playedUci), p.reply, 5)}.` : ''}</p>`;
-    $('#after').innerHTML = `<button class="primary" data-act="next">Next position</button><a class="button" href="#game/${encodeURIComponent(p.game)}|${p.ply}">See the game</a>`;
+    $('#after').innerHTML = `<button class="primary" data-act="next">Next position</button><a class="button" href="#game/${encodeURIComponent(p.game)}|${p.ply}">See the game</a><a class="button" href="#play/${encodeURIComponent(p.game)}|${p.ply}">Play it out</a>`;
     $('#after button').focus({ preventScroll: true });
   };
   async function answer(mv) {
@@ -373,12 +482,13 @@ const after = (fen, u) => { const c = new Chess(fen); c.move({ from: u.slice(0, 
 function render() {
   const app = $('#app'), r = route();
   document.documentElement.dataset.look = look();
-  S.puzzle = null; S.step = null;
+  S.puzzle = null; S.step = null; S.jump = null; S.typed = null; S.playToken = null;
   if (!S.profile || (!S.games.length && !S.profile.synced)) { app.innerHTML = welcome(); if (S.profile) { app.querySelector('[name=user]').value = S.profile.user; } bar(); return; }
-  const view = { overview, plan, games: () => gamesList(r.arg), settings, practice: () => '', game: () => '' }[r.name] || overview;
-  app.innerHTML = shell(view(), r.name === 'game' ? 'games' : r.name); bar();
+  const view = { overview, plan, games: () => gamesList(r.arg), settings, practice: () => '', game: () => '', play: () => '' }[r.name] || overview;
+  app.innerHTML = shell(view(), ['game', 'play'].includes(r.name) ? 'games' : r.name); bar();
   if (r.name === 'practice') practice(r.arg);
   if (r.name === 'game') showGame(r.arg);
+  if (r.name === 'play') playFrom(r.arg);
 }
 const ACT = {
   sync: () => sync(), older: () => sync(true), analyse: () => analyse(), stop: () => S.job?.ctl.abort(), dismiss: () => { S.note = null; S.bad = false; bar(); },
@@ -401,9 +511,10 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', async (e) => {
   const t = e.target, k = t.dataset.change;
   if (t.dataset.tick) { const p = S.plans[S.profile.timeClass], w = Math.floor((Date.now() - p.created) / 6048e5); ((p.ticks ||= {})[w] ||= {})[t.dataset.tick] = t.checked; await save('plans'); const id = t.id; render(); $(`#${id}`)?.focus(); return; }
-  if (k === 'timeClass') { S.profile.timeClass = t.value; await save('profile'); if (['game', 'practice'].includes(route().name) && location.hash !== '#overview') go('overview'); else render(); }
+  if (k === 'timeClass') { S.profile.timeClass = t.value; await save('profile'); if (['game', 'practice', 'play'].includes(route().name) && location.hash !== '#overview') go('overview'); else render(); }
   if (k === 'hours') { S.profile.hours = Math.max(1, Math.min(40, Number(t.value) || 3)); await save('profile'); render(); }
   if (k === 'depth') { S.profile.depth = t.value; await save('profile'); }
+  if (k === 'foe') S.setFoe?.(t.value);
   if (k === 'area') go(t.value ? `practice/${t.value}` : 'practice');
   if (k === 'pgn' && t.files[0]) { S.bad = false; loadPgn([...t.files]); }
   if (k === 'restore' && t.files[0]) {

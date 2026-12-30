@@ -14,6 +14,12 @@ export class Uci {
   }
   async init() { await this.ask('uci', 'uciok'); this.post('setoption name Hash value 32'); await this.ask('isready', 'readyok'); }
   newGame() { this.post('ucinewgame'); return this.ask('isready', 'readyok'); }
+  /** Just the move the engine would play, at whatever strength it is set to. */
+  bestMove(fen, nodes) {
+    const p = this.chain.then(async () => { this.post(`position fen ${fen}`); const m = (await this.ask(`go nodes ${nodes}`, 'bestmove')).split(' ')[1]; return m === '(none)' ? null : m; });
+    this.chain = p.catch(() => {});
+    return p;
+  }
   /** Evaluation from White's point of view: { cp } or { mate }, plus the best line. */
   evaluate(fen, nodes) {
     const run = async () => {
