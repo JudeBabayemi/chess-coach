@@ -1,4 +1,5 @@
 // Patterns across many games, and the plan built from them. Pure functions, no browser needed.
+import { clocksOf } from './games.js';
 
 /** Every weakness is measured in the same unit: win-chance points lost per game. */
 export const AREAS = {
@@ -54,8 +55,8 @@ export const AREAS = {
   clock: {
     name: 'Time trouble', unit: 'mistakes in time trouble',
     what: 'Ground lost with under a tenth of your time left, including positions lost on time.',
-    habit: 'Check your clock every five moves. Aim to have half your time left at move 20.',
-    study: ['Clock review', 'In your last three slow games, find the moves that took longest. Decide which ones deserved it.'],
+    habit: "Every five moves, compare clocks. If you are behind, play the next simple move straight away.",
+    study: ['Clock review', 'In your last three losses on time, find the longest thinks between moves 10 and 25. Decide which ones deserved it.'],
     puzzles: false,
   },
   rushed: {
@@ -80,6 +81,20 @@ export function areasOfMove(g, m) {
   if (inTimeTrouble(g, m)) a.push('clock');
   else if (rushed(g, m)) a.push('rushed');
   return a;
+}
+
+/** 'live' covers the three real-time controls together. */
+export const LIVE = ['rapid', 'blitz', 'bullet'];
+export const inClass = (g, tc) => (tc === 'live' ? LIVE.includes(g.timeClass) : g.timeClass === tc);
+
+/** Which games to analyse next: newest first, and evenly across controls for 'live'. */
+export function nextToAnalyse(games, tc, extra = 50) {
+  const open = (g) => !g.report && !g.broken;
+  const lists = (tc === 'live' ? LIVE : [tc]).map((c) => games.filter((g) => g.timeClass === c).sort((a, b) => b.endTime - a.endTime));
+  const newest = tc === 'live' ? 20 : 50;
+  const zip = (ls) => Array.from({ length: Math.max(0, ...ls.map((l) => l.length)) }, (_, i) => ls.map((l) => l[i]).filter(Boolean)).flat();
+  const first = zip(lists.map((l) => l.slice(0, newest).filter(open)));
+  return first.length ? first : zip(lists.map((l) => l.filter(open))).slice(0, extra);
 }
 
 const byTime = (a, b) => a.endTime - b.endTime;
@@ -159,6 +174,21 @@ export function trend(games, window = 10) {
   return done.slice(window - 1).map((g, i) => ({ t: g.endTime, n: i + window, v: avg(done.slice(i, i + window).map((x) => x.report.accuracy)) }));
 }
 
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
+const at20 = new WeakMap();
+/** Clock use across every imported game; no engine needed. Shares are of the starting time. */
+export function clockUse(games) {
+  const lost = games.filter((g) => g.result === 'loss');
+  const pairs = games.map((g) => {
+    if (!at20.has(g)) {
+      const c = clocksOf(g.pgn), me = g.color === 'white' ? 38 : 39, opp = 77 - me;
+      at20.set(g, g.base && c[me] !== undefined && c[opp] !== undefined ? [c[me] / g.base, c[opp] / g.base] : null);
+    }
+    return at20.get(g);
+  }).filter(Boolean);
+  return { losses: lost.length, onTime: lost.filter((g) => g.how === 'timeout').length, n: pairs.length, mine: median(pairs.map((p) => p[0])), theirs: median(pairs.map((p) => p[1])) };
+}
+
 export const MIN_GAMES = 10;
 
 export function buildPlan(games, { hours = 3, timeClass = 'rapid', now = Date.now() } = {}) {
@@ -174,6 +204,7 @@ export function buildPlan(games, { hours = 3, timeClass = 'rapid', now = Date.no
   const sum = weights.reduce((a, b) => a + b, 0);
   const round5 = (x) => Math.max(5, Math.round(x / 5) * 5);
   const tasks = [];
+  let spare = 0; // time an area cannot use well as study goes to playing
   focus.forEach((f, i) => {
     const a = AREAS[f.key];
     const mins = (total * 0.55 * weights[i]) / sum;
@@ -181,13 +212,17 @@ export function buildPlan(games, { hours = 3, timeClass = 'rapid', now = Date.no
     if (drill) tasks.push({ id: `drill-${f.key}`, area: f.key, minutes: round5(mins / 2), title: `Practise your own positions: ${a.name.toLowerCase()}`, detail: 'Solve positions from your games where this went wrong.', go: `practice/${f.key}` });
     let [title, detail] = a.study;
     if (f.key === 'opening' && opening) { title = `Repair the ${opening.family} as ${opening.color === 'white' ? 'White' : 'Black'}`; detail = `You scored ${Math.round(opening.score * 100)}% over ${opening.n} games. Find where you usually go wrong and learn one reliable set-up.`; }
-    tasks.push({ id: `study-${f.key}`, area: f.key, minutes: round5(drill ? mins / 2 : mins), title, detail });
+    tasks.push({ id: `study-${f.key}`, area: f.key, minutes: round5(drill ? mins / 2 : Math.min(mins, 30)), title, detail });
+    if (!drill) spare += Math.max(0, mins - 30);
   });
-  const slow = timeClass === 'bullet' || timeClass === 'blitz';
-  tasks.push({ id: 'play', minutes: round5(total * 0.3), title: slow ? 'Play slower games' : timeClass === 'daily' ? 'Play your daily games' : 'Play focused games', detail: `${slow ? 'Use 10 minutes or more per side, so there is time to practise the new habit. ' : ''}Keep one habit in mind. ${AREAS[focus[0].key].habit}` });
+  const clocky = focus.some((f) => f.key === 'clock');
+  const slow = ['bullet', 'blitz', 'live'].includes(timeClass);
+  tasks.push({ id: 'play', minutes: round5(total * 0.3 + spare), title: slow ? (timeClass === 'live' ? 'Play mostly rapid' : 'Play slower games') : timeClass === 'daily' ? 'Play your daily games' : 'Play focused games', detail: `${slow ? `Use 10 minutes or more per side, so there is time to practise the new habit. ${clocky ? 'When you play blitz, pick a control with an increment, such as 5+5. ' : ''}` : ''}Keep one habit in mind. ${AREAS[focus[0].key].habit}` });
   tasks.push({ id: 'review', minutes: round5(total * 0.15), title: 'Review your losses', detail: 'Sync, then find the turning point of each loss yourself before you look at the engine.', go: 'games/loss' });
+  const classes = LIVE.filter((c) => timeClass === 'live' && done.some((g) => g.timeClass === c));
+  const split = Object.fromEntries(classes.map((c) => [c, Object.fromEntries(weaknesses(done.filter((g) => g.timeClass === c)).map((w) => [w.key, w.perGame]))]));
   return {
-    created: now, hours, timeClass, basedOn: done.length,
+    split, created: now, hours, timeClass, basedOn: done.length,
     focus: focus.map((f) => ({ key: f.key, baseline: f.perGame, target: f.perGame * 0.75, count: f.count + f.flagged, cost: f.costPerGame })),
     opening: opening && { family: opening.family, color: opening.color, n: opening.n, score: opening.score },
     baselineAccuracy: summary(games).accuracy, tasks,
@@ -195,9 +230,11 @@ export function buildPlan(games, { hours = 3, timeClass = 'rapid', now = Date.no
 }
 
 export function planProgress(plan, games) {
-  const since = games.filter((g) => g.report && g.endTime > plan.created && g.timeClass === plan.timeClass);
+  const since = games.filter((g) => g.report && g.endTime > plan.created && inClass(g, plan.timeClass));
   const now = Object.fromEntries(weaknesses(since).map((w) => [w.key, w.perGame]));
-  return { games: since.length, enough: since.length >= MIN_GAMES, focus: plan.focus.map((f) => ({ ...f, now: since.length ? now[f.key] : null })) };
+  // Faster games have more mistakes, so compare with the same mix of time controls.
+  const start = (f) => (since.length && since.every((g) => plan.split?.[g.timeClass]) ? avg(since.map((g) => plan.split[g.timeClass][f.key])) : f.baseline);
+  return { games: since.length, enough: since.length >= MIN_GAMES, focus: plan.focus.map((f) => ({ ...f, baseline: start(f), target: start(f) * 0.75, now: since.length ? now[f.key] : null })) };
 }
 
 /** Practice positions: your costly moves from positions that were still worth playing. */

@@ -5,7 +5,7 @@ import { importGames, monthLinks } from './chesscom.js';
 import { fromPgnFile, replay } from './games.js';
 import { judgeGame, winChance } from './judge.js';
 import { analyseAll, sharedEngine } from './pool.js';
-import { AREAS, MIN_GAMES, weaknesses, openings, summary, trend, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
+import { AREAS, clockUse, LIVE, inClass, nextToAnalyse, MIN_GAMES, weaknesses, openings, summary, trend, buildPlan, planProgress, puzzles, schedule, isDue } from './insights.js';
 import { lineChart, bindChart } from './charts.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -15,11 +15,12 @@ const day = (t) => (t ? new Date(t).toLocaleDateString(undefined, { day: 'numeri
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const one = (x) => (x < 0.095 && x > 0 ? x.toFixed(2) : x.toFixed(1));
 const DEPTH = { quick: 40000, standard: 80000, deep: 400000 };
-const CLASSES = ['rapid', 'blitz', 'bullet', 'daily'];
+const CLASSES = ['live', 'rapid', 'blitz', 'bullet', 'daily'];
 
+const className = (c) => (c === 'live' ? 'All live' : c[0].toUpperCase() + c.slice(1));
 const S = { profile: null, games: [], plans: {}, drills: {}, job: null, note: null, busy: null, limit: 40 };
 const save = (k) => db.set(k, S[k]);
-const current = () => S.games.filter((g) => g.timeClass === S.profile.timeClass);
+const current = () => S.games.filter((g) => inClass(g, S.profile.timeClass));
 const ordered = (l) => [...l].sort((a, b) => b.endTime - a.endTime);
 const route = () => { const [name, ...rest] = location.hash.slice(1).split('/'); return { name: name || 'overview', arg: decodeURIComponent(rest.join('/')) }; };
 const go = (h) => { location.hash = h; };
@@ -50,7 +51,7 @@ async function sync(older = false) {
       onProgress: (n) => { S.busy = `Fetching your games from chess.com… ${n} so far`; bar(); } });
     const n = await addGames(r.games);
     Object.assign(p, { months: r.months, more: r.more, synced: Date.now() });
-    if (!current().length && S.games.length) p.timeClass = CLASSES.reduce((a, c) => (S.games.filter((g) => g.timeClass === c).length > S.games.filter((g) => g.timeClass === a).length ? c : a));
+    if (!current().length && S.games.length) p.timeClass = CLASSES.find((c) => S.games.some((g) => inClass(g, c)));
     await save('profile');
     S.note = n ? `Added ${plural(n, 'game')}.` : 'You are up to date. No new games.';
     if (r.partial) S.note += ' Chess.com stopped answering partway, so use Import older games on the Games page later for the rest.';
@@ -60,10 +61,7 @@ async function sync(older = false) {
 }
 async function analyse(extra = 50) {
   if (S.job) return;
-  const list = ordered(current());
-  // Fill up to the newest 50 first; after that, each request goes 50 further back.
-  const newest = list.slice(0, 50).filter((g) => !g.report && !g.broken);
-  const todo = newest.length ? newest : list.filter((g) => !g.report && !g.broken).slice(0, extra);
+  const todo = nextToAnalyse(current(), S.profile.timeClass, extra);
   if (!todo.length) return;
   const ctl = new AbortController();
   S.job = { done: 0, total: todo.length, start: Date.now(), ctl }; bar();
@@ -120,7 +118,7 @@ const shell = (body, on) => {
   const p = S.profile;
   return `<header><a class="brand" href="#overview">Chess Coach</a>
     <nav>${[['overview', 'Overview'], ['plan', 'Plan'], ['practice', 'Practice'], ['games', 'Games'], ['settings', 'Settings']].map(([k, n]) => `<a href="#${k}" ${on === k ? 'aria-current="page"' : ''}>${n}</a>`).join('')}</nav>
-    <div class="tools"><select aria-label="Time control" data-change="timeClass">${CLASSES.map((c) => `<option value="${c}" ${c === p.timeClass ? 'selected' : ''}>${c[0].toUpperCase() + c.slice(1)} (${S.games.filter((g) => g.timeClass === c).length})</option>`).join('')}</select>
+    <div class="tools"><select aria-label="Time control" data-change="timeClass">${CLASSES.map((c) => `<option value="${c}" ${c === p.timeClass ? 'selected' : ''}>${className(c)} (${S.games.filter((g) => inClass(g, c)).length})</option>`).join('')}</select>
     <button data-act="sync" ${S.busy ? 'disabled' : ''}>Sync games</button></div></header>
     <div id="status" role="status"></div><main tabindex="-1">${body}</main>`;
 };
@@ -130,7 +128,7 @@ const welcome = () => `<main class="welcome"><h1>Chess Coach</h1>
   <div id="status" role="status"></div>
   <form data-form="start">
     <label>Chess.com username<input name="user" required value="${esc(S.user || '')}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-    <div class="row"><label>Main time control<select name="timeClass">${CLASSES.map((c) => `<option value="${c}">${c[0].toUpperCase() + c.slice(1)}</option>`).join('')}</select></label>
+    <div class="row"><label>Main time control<select name="timeClass">${CLASSES.map((c) => `<option value="${c}">${className(c)}</option>`).join('')}</select></label>
     <label>Hours a week to practise<input name="hours" type="number" min="1" max="40" step="0.5" value="3"></label></div>
     <button class="primary" ${S.busy ? 'disabled' : ''}>Get my games</button>
     <details ${S.blocked ? 'open' : ''}><summary>Use a game file instead</summary>${S.user ? links(S.user) : ''}<label>PGN files of games you played under that username<input type="file" name="pgn" accept=".pgn,text/plain" multiple></label></details>
@@ -147,19 +145,19 @@ function overview() {
   const games = current(), s = summary(games);
   if (s.analysed < MIN_GAMES) return needMore('Your overview');
   const all = weaknesses(games), ws = all.filter((w) => w.costPerGame > 0.05), top = ws[0], max = top?.costPerGame || 1;
-  const tr = trend(games), ops = openings(games).filter((o) => o.n >= 3).slice(0, 12);
+  const live = S.profile.timeClass === 'live', tr = live ? [] : trend(games), ops = openings(games).filter((o) => o.n >= 3).slice(0, 12);
   const lo = tr.length ? Math.max(0, Math.floor((Math.min(...tr.map((t) => t.v)) - 3) / 10) * 10) : 0;
   S.trend = tr.map((t) => ({ v: t.v, tip: `${day(t.t)}: ${t.v.toFixed(1)}% over the 10 games to here` }));
   const pending = games.filter((g) => !g.report && !g.broken).length;
   return `<section class="hero"><p class="eyebrow">Biggest cost in your ${S.profile.timeClass} games</p><h1>${top ? AREAS[top.key].name : 'No clear weakness yet'}</h1>
     ${top ? `<p class="lead">${AREAS[top.key].what} It costs you about ${one(top.costPerGame)} points of winning chances per game, across ${top.games} of ${s.analysed} analysed games.</p><a class="button primary" href="#plan">See my plan</a>` : ''}</section>
   <dl class="stats">
-    <div><dt>Rating</dt><dd>${s.rating ?? '–'}</dd></div>
+    ${live ? '' : `<div><dt>Rating</dt><dd>${s.rating ?? '–'}</dd></div>`}
     <div><dt>Wins, draws, losses</dt><dd>${s.w} / ${s.d} / ${s.l}</dd></div>
     <div><dt>Accuracy</dt><dd>${s.accuracy.toFixed(1)}%</dd></div>
     <div><dt>Blunders per game</dt><dd>${one(s.blunders)}</dd></div>
     <div><dt>Winning positions won</dt><dd>${s.winning ? `${s.converted} of ${s.winning}` : '–'}</dd></div></dl>
-  <section><h2>Where you lose points</h2><p class="sub">Winning chances lost per game, in percentage points. One move can count in more than one row.</p>
+  ${live ? byControl() : ''}${clockTable()}<section><h2>Where you lose points</h2><p class="sub">Winning chances lost per game, in percentage points. One move can count in more than one row.</p>
     <div class="bars">${ws.map((w) => `<details class="bar"><summary><span class="name">${AREAS[w.key].name}</span><span class="track"><span class="fill" style="width:${Math.max(1, (w.costPerGame / max) * 100)}%"></span></span><span class="val">${one(w.costPerGame)}</span></summary>
       <div class="more"><p>${AREAS[w.key].what} Counted ${plural(w.count, 'time')}${w.flagged ? `, plus ${plural(w.flagged, 'loss').replace('losss', 'losses')} on time` : ''}, in ${plural(w.games, 'game')}.</p><ul>${w.examples.map((e) => { const g = S.games.find((x) => x.id === e.id); return `<li><a href="#game/${encodeURIComponent(e.id)}|${e.ply}">Move ${Math.floor(e.ply / 2) + 1} against ${esc(g.opp)}</a>, ${day(g.endTime)}</li>`; }).join('')}</ul></div></details>`).join('')}</div></section>
   ${tr.length > 1 ? `<section><h2>Accuracy trend</h2><p class="sub">Average of each 10 games in a row, oldest to newest. This is the app's own accuracy score, so it will differ from chess.com's.</p>
@@ -168,6 +166,17 @@ function overview() {
   <section><h2>Openings</h2><p class="sub">From all ${plural(games.length, `${S.profile.timeClass} game`)} imported. Expected score allows for your opponents' ratings. Openings you played at least three times.</p>
     ${ops.length ? `<div class="scroll"><table><thead><tr><th>Opening</th><th>Side</th><th class="n">Games</th><th class="n">Score</th><th class="n">Expected</th><th class="n">Chances after move 12</th></tr></thead><tbody>${ops.map((o) => `<tr><td>${esc(o.family)}</td><td>${o.color === 'white' ? 'White' : 'Black'}</td><td class="n">${o.n}</td><td class="n">${pct(o.score * 100)}</td><td class="n">${pct(o.expected * 100)}</td><td class="n">${o.exit === null ? '–' : pct(o.exit)}</td></tr>`).join('')}</tbody></table></div>` : '<p>No opening has come up three times yet.</p>'}</section>
   <p class="fine">${s.analysed} of ${games.length} games analysed.${s.analysed < 30 ? ' Treat this as an early read; it gets more reliable from about 30 games.' : ''} ${pending && !S.job ? '<button data-act="analyse">Analyse 50 more</button>' : ''}</p>`;
+}
+
+function clockTable() {
+  const tc = S.profile.timeClass, rows = (tc === 'live' ? LIVE : tc === 'daily' ? [] : [tc]).map((c) => [c, clockUse(S.games.filter((g) => g.timeClass === c))]).filter(([, u]) => u.n >= MIN_GAMES);
+  return rows.length ? `<section><h2>Clock</h2><p class="sub">From all imported games. Time left is the typical (median) share of the starting clock after 20 moves each.</p><div class="scroll"><table><thead><tr><th>Control</th><th class="n">Losses on time</th><th class="n">Your time left</th><th class="n">Opponents' time left</th></tr></thead><tbody>${rows.map(([c, u]) => `<tr><td>${className(c)}</td><td class="n">${u.onTime} of ${u.losses}</td><td class="n">${pct(u.mine * 100)}</td><td class="n">${pct(u.theirs * 100)}</td></tr>`).join('')}</tbody></table></div></section>` : '';
+}
+function byControl() {
+  return `<section><h2>By time control</h2><p class="sub">Pick one at the top of the page for its full breakdown.</p><div class="scroll"><table><thead><tr><th>Control</th><th class="n">Rating</th><th class="n">Analysed</th><th class="n">Accuracy</th><th class="n">Blunders per game</th><th>Biggest cost</th></tr></thead><tbody>${LIVE.map((c) => {
+    const l = S.games.filter((g) => g.timeClass === c), s = summary(l), w = weaknesses(l)[0];
+    return l.length ? `<tr><td>${className(c)}</td><td class="n">${s.rating ?? '–'}</td><td class="n">${s.analysed}</td><td class="n">${s.accuracy === null ? '–' : `${s.accuracy.toFixed(1)}%`}</td><td class="n">${s.blunders === null ? '–' : one(s.blunders)}</td><td>${s.analysed >= MIN_GAMES ? AREAS[w.key].name : 'Too few games'}</td></tr>` : '';
+  }).join('')}</tbody></table></div></section>`;
 }
 
 function plan() {

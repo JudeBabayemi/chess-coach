@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fromApi, fromPgnFile, openingFrom, parseTimeControl, timeClassOf, clocksOf, replay } from '../src/games.js';
 import { winChance, materialSwing, judgeGame } from '../src/judge.js';
-import { weaknesses, buildPlan, planProgress, schedule, isDue, puzzles, openings } from '../src/insights.js';
+import { weaknesses, buildPlan, planProgress, schedule, isDue, puzzles, openings, nextToAnalyse, clockUse } from '../src/insights.js';
 import { Uci, evaluateGame } from '../src/uci.js';
 import { importGames } from '../src/chesscom.js';
 
@@ -123,4 +123,23 @@ test('repetition schedule', () => {
 test('openings compare with rating expectation', () => {
   const o = openings(Array.from({ length: 6 }, (_, i) => ({ ...fake(0), id: i, myRating: 1000, oppRating: 1000 })))[0];
   assert.equal(o.expected, 0.5); assert.equal(o.score, 0); assert.ok(o.gap > 0.2);
+});
+test('all live: even analysis order and a like-for-like baseline', () => {
+  const mk = (i, timeClass, report) => ({ ...fake(i), id: timeClass + i, timeClass, ...(report ? {} : { report: undefined }) });
+  const open = [...Array.from({ length: 60 }, (_, i) => mk(i, 'blitz')), ...Array.from({ length: 5 }, (_, i) => mk(i, 'bullet')), mk(1, 'daily')];
+  const next = nextToAnalyse(open, 'live');
+  assert.equal(next.filter((g) => g.timeClass === 'blitz').length, 20); assert.equal(next.filter((g) => g.timeClass === 'bullet').length, 5);
+  assert.equal(next.some((g) => g.timeClass === 'daily'), false); assert.equal(next[0].id, 'blitz59');
+  // Bullet has a mistake every game, rapid none: a rapid-only stretch must be compared with rapid.
+  const clean = (i) => { const g = mk(i, 'rapid', true); g.report = { accuracy: 95, moves: [] }; return g; };
+  const base = [...Array.from({ length: 6 }, (_, i) => mk(i, 'bullet', true)), ...Array.from({ length: 6 }, (_, i) => clean(i))];
+  const p = buildPlan(base, { timeClass: 'live', now: 5000 });
+  assert.equal(p.focus[0].baseline, 0.5);
+  assert.equal(planProgress(p, [...base, { ...clean(50), endTime: 9000 }]).focus[0].baseline, 0);
+  assert.equal(planProgress(p, [...base, { ...mk(51, 'bullet', true), endTime: 9000 }]).focus[0].baseline, 1);
+});
+test('clock use reads both sides after 20 moves', () => {
+  const pgn = Array.from({ length: 40 }, (_, i) => `x {[%clk 0:0${i % 2 ? 4 : 2}:00]}`).join(' ');
+  const u = clockUse([{ pgn, color: 'white', base: 300, result: 'loss', how: 'timeout' }, { pgn: '', color: 'black', base: 300, result: 'loss', how: 'resigned' }]);
+  assert.deepEqual(u, { losses: 2, onTime: 1, n: 1, mine: 0.4, theirs: 0.8 });
 });
